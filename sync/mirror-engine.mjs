@@ -306,7 +306,13 @@ export async function syncRepositoryOnce({
     return { ok: true, skipped: true, reason: 'no_active_mappings', status: idleStatus };
   }
 
-  const token = config.authMode === 'token' ? readSyncSecretToken(dataDir) : '';
+  const token =
+    config.authMode === 'token'
+      ? readSyncSecretToken(dataDir, {
+          home: homeDir,
+          allowSharedFallback: Boolean(homeDir),
+        })
+      : '';
   let proxyUrl = '';
   if (config.proxyMode === 'follow_plugin' && typeof resolveProxyUrlFn === 'function') {
     try {

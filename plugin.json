@@ -1,7 +1,7 @@
 {
   "name": "agy-usage-control",
   "displayName": "AGY Usage & Team Control",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Unified Antigravity 2.0 team plugin: live speed, TTFT, 10-channel context & historical usage monitor, shared family/team quota board with anti-tamper audit, and config-driven GitHub silent material sync.",
   "logo": "assets/logo.svg",
   "repository": {

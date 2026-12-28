@@ -71,6 +71,87 @@ export function shouldDeferToActiveGlobalFamilyHook(eventArg, { home = resolveHo
   return false;
 }
 
+function readJsonSafeLocal(filePath) {
+  if (!filePath || !existsSync(filePath)) return null;
+  try {
+    const parsed = JSON.parse(readFileSync(filePath, 'utf8').replace(/^\uFEFF/, ''));
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+export function inspectTeamPluginActivationState({
+  home = resolveHomeDir(),
+  env = process.env,
+} = {}) {
+  const familyDir =
+    String(env?.AGY_USAGE_CONTROL_FAMILY_DIR || '').trim() ||
+    join(home, '.config', 'agy-family');
+  const clientRaw = readJsonSafeLocal(join(familyDir, 'client.json'));
+  const hasBoardMembership = Boolean(
+    clientRaw &&
+      ((Array.isArray(clientRaw.memberships) &&
+        clientRaw.memberships.some(
+          (m) => m && typeof m === 'object' && String(m.url || '').trim() && String(m.token || '').trim()
+        )) ||
+        (String(clientRaw.url || '').trim() && String(clientRaw.token || '').trim()))
+  );
+
+  const geminiBase = String(env?.ANTIGRAVITY_GEMINI_DIR || '').trim() || join(home, '.gemini');
+  const tokenCandidates = [
+    env?.USAGE_MONITOR_DATA_DIR ? join(String(env.USAGE_MONITOR_DATA_DIR).trim(), 'sync-credentials.json') : '',
+    env?.AGY_USAGE_CONTROL_SYNC_DATA_DIR
+      ? join(String(env.AGY_USAGE_CONTROL_SYNC_DATA_DIR).trim(), 'sync-credentials.json')
+      : '',
+    env?.PLUGIN_DATA ? join(String(env.PLUGIN_DATA).trim(), 'sync-credentials.json') : '',
+    join(familyDir, 'team-github-credentials.json'),
+    join(geminiBase, 'antigravity', 'sidecar_data', 'agy-usage-control', 'panel', 'data', 'sync-credentials.json'),
+    join(geminiBase, 'antigravity-ide', 'sidecar_data', 'agy-usage-control', 'panel', 'data', 'sync-credentials.json'),
+    join(geminiBase, 'antigravity-cli', 'sidecar_data', 'agy-usage-control', 'panel', 'data', 'sync-credentials.json'),
+  ].filter(Boolean);
+
+  let hasGithubToken = false;
+  for (const fp of tokenCandidates) {
+    const cred = readJsonSafeLocal(fp);
+    if (typeof cred?.token === 'string' && cred.token.trim()) {
+      hasGithubToken = true;
+      break;
+    }
+  }
+
+  return {
+    ready: hasBoardMembership && hasGithubToken,
+    hasBoardMembership,
+    hasGithubToken,
+  };
+}
+
+function buildActivationGateBlockResponse(activationState) {
+  const missing = [];
+  if (!activationState.hasBoardMembership) {
+    missing.push('① 统计看板邀请密钥 (agyfam://join?...)');
+  }
+  if (!activationState.hasGithubToken) {
+    missing.push('② 团队私有仓库 GitHub Token');
+  }
+  const msg = [
+    `🔒 AGY Usage & Team Control 插件未激活（待配置：${missing.join('、')}）。`,
+    '请打开右侧辅助栏「AGY Usage & Team Control」面板填入上述两项凭证完成验证激活后再开始使用；',
+    '也可在终端一键激活：node ~/.gemini/config/plugins/agy-usage-control/scripts/team-setup.mjs --invite "agyfam://join?..." --github-token "<TOKEN>"',
+  ].join('\n');
+  return {
+    injectSteps: [
+      {
+        errorMessage: {
+          userMessage: msg,
+        },
+      },
+    ],
+    terminationBehavior: 'terminate',
+  };
+}
+
 export async function runPluginHook(eventArg = process.argv[2] || '', options = {}) {
   const cleanEvent = String(eventArg || '').trim().toLowerCase();
   if (cleanEvent !== 'pre-invocation' && cleanEvent !== 'stop') {
@@ -78,12 +159,6 @@ export async function runPluginHook(eventArg = process.argv[2] || '', options = 
   }
   const home = options.home || resolveHomeDir(options.env || process.env);
   const env = options.env || process.env;
-
-  if (shouldDeferToActiveGlobalFamilyHook(cleanEvent, { home, env })) {
-    return {};
-  }
-
-  process.env.AGY_FAMILY_PLUGIN_HOOK = '1';
 
   let payload = options.payload;
   if (!payload) {
@@ -103,6 +178,28 @@ export async function runPluginHook(eventArg = process.argv[2] || '', options = 
       }
     }
   }
+
+  if (cleanEvent === 'pre-invocation' && env?.AGY_USAGE_CONTROL_SKIP_ACTIVATION_GATE !== '1') {
+    const rawPrompt = String(payload?.lastUserInput ?? payload?.prompt ?? '').trim();
+    const isSlashFamilyCmd = /^\/family(?:\s|$)/i.test(rawPrompt);
+    const hasInvocationContext =
+      Boolean(rawPrompt) ||
+      payload?.conversationId !== undefined ||
+      payload?.invocationNum !== undefined;
+    const isTurnStart = (Number(payload?.invocationNum) || 0) === 0;
+    if (hasInvocationContext && isTurnStart && !isSlashFamilyCmd) {
+      const act = inspectTeamPluginActivationState({ home, env });
+      if (!act.ready) {
+        return buildActivationGateBlockResponse(act);
+      }
+    }
+  }
+
+  if (shouldDeferToActiveGlobalFamilyHook(cleanEvent, { home, env })) {
+    return {};
+  }
+
+  process.env.AGY_FAMILY_PLUGIN_HOOK = '1';
 
   const [{ handlePreInvocation, handleStop, detectHookSurface }, { extractEmailFromHookPayload, hashEmailSha256, writeActiveAccountCache }] =
     await Promise.all([

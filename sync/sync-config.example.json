@@ -3,7 +3,7 @@
   "enabled": false,
   "repoUrl": "https://github.com/zfshuai2026/teamdata_backup.git",
   "branch": "main",
-  "authMode": "gh",
+  "authMode": "token",
   "proxyMode": "follow_plugin",
   "pollIntervalSec": 300,
   "debounceSec": 10,

@@ -14812,6 +14812,103 @@ html[data-standalone="true"] .app-shell {
   min-width: 0;
 }
 
+.team-gate-pane {
+  padding-top: 8px;
+}
+
+.team-gate-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.team-gate-subtitle {
+  margin: 0;
+  font-size: var(--fs-xs);
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+
+.team-gate-step-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px;
+  border-radius: var(--radius-xs);
+  background: var(--surface-subtle);
+  border: 1px solid var(--border-hairline);
+  min-width: 0;
+}
+
+.team-gate-step-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.team-gate-step-title {
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.team-gate-step-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.team-gate-step-desc {
+  font-size: var(--fs-2xs);
+  color: var(--text-muted);
+  line-height: 1.45;
+}
+
+.team-gate-step-meta {
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  color: var(--text-secondary);
+  word-break: break-all;
+}
+
+.team-gate-input-wrap,
+.team-gate-proxy-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.team-gate-body .form-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 6px 9px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border-hairline);
+  background: var(--surface-panel);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  outline: none;
+}
+
+.team-gate-body .form-input:focus {
+  border-color: var(--accent-primary);
+}
+
+.team-gate-submit-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  padding: 8px 12px;
+  margin-top: 2px;
+}
+
 /* --- src/styles/overlay.css --- */
 :host(.wm-capsule-host) {
   --ui-font-scale: 1 !important;

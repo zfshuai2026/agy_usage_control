@@ -28,6 +28,7 @@ import { getDefaultCtxInspectorAgentId, resolveScopedConversation } from './doma
 import { telemetryStore } from './store/telemetryState.js';
 import { dismissUiToast, getViewTabs, showUiToast, uiStore } from './store/uiStore.js';
 import { BridgeStatusNotice } from './components/settings/BridgeStatusNotice.js';
+import { TeamActivationGate, isTeamPluginActivated } from './components/layout/TeamActivationGate.js';
 import { TopSessionHeader } from './components/layout/TopSessionHeader.js';
 import { TopLongPillNav } from './components/ui/TopLongPillNav.js';
 import { LiveOverviewView } from './views/LiveOverviewView.js';
@@ -80,6 +81,7 @@ export const App = defineComponent({
     const stepsView = StepsDetailView({ onLayoutChange });
     const familyView = FamilyView();
     const settingsView = SettingsView();
+    const activationGate = TeamActivationGate();
 
     const globalBridgeNotice = BridgeStatusNotice({
       dismissible: true,
@@ -135,6 +137,8 @@ export const App = defineComponent({
     const toastActionBtn = toastComponent.refs.toastActionBtn;
     const syncToastState = (toast) => toastComponent.setProps({ toast });
 
+    const topDeckEl = h('div', { className: 'top-deck' }, [sessionHeader.el, topPillNav.el]);
+
     const shellEl = h(
       'main',
       {
@@ -142,6 +146,7 @@ export const App = defineComponent({
         tabIndex: -1,
         onKeydown: (e) => {
           if (!e || e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
+          if (!isTeamPluginActivated(telemetryStore.getState().telemetry)) return;
           if (isEditableKeyTarget(e)) return;
           const key = String(e.key || '');
           const shortcutIdx = APP_VIEW_SHORTCUT_KEYS.indexOf(key);
@@ -168,12 +173,27 @@ export const App = defineComponent({
         },
       },
       [
-        h('div', { className: 'top-deck' }, [sessionHeader.el, topPillNav.el]),
+        topDeckEl,
         bannerSlotEl,
         stageEl,
+        activationGate.el,
         toastEl,
       ]
     );
+
+    function syncActivationGateLock() {
+      const telemetry = telemetryStore.getState().telemetry;
+      const unlocked = isTeamPluginActivated(telemetry);
+      patchAttr(topDeckEl, 'hidden', !unlocked);
+      patchAttr(stageEl, 'hidden', !unlocked);
+      patchAttr(activationGate.el, 'hidden', unlocked);
+      if (!unlocked) {
+        patchAttr(bannerSlotEl, 'hidden', true);
+        activationGate.refs?.viewScrollbar?.refresh();
+      } else {
+        syncGlobalBridgeBanner();
+      }
+    }
 
     let lastStepsBadgeSig = '';
 
@@ -388,16 +408,20 @@ export const App = defineComponent({
         consumptionTabVisible: isConsumptionTabEnabled(st.telemetry?.settings),
         windowBridge: st.telemetry?.windowBridge,
         hostPlatform: st.telemetry?.hostPlatform,
+        teamHasBoard: Boolean(st.telemetry?.familyQuota?.hasMembership),
+        teamHasGhToken: Boolean(st.telemetry?.gitSyncStatus?.hasGithubToken),
+        teamGateEnforced: st.telemetry?.gitSyncStatus?.activationGateEnforced,
       }),
       () => {
         const curSettings = telemetryStore.getState().telemetry?.settings;
         syncContextAgentModeFromSettings(curSettings);
         reconcileActiveViewForVisibleTabs(curSettings);
         syncStepsBadge();
-        syncGlobalBridgeBanner();
+        syncActivationGateLock();
         checkStandalonePromptCacheAlert();
       }
     );
+    syncActivationGateLock();
     checkStandalonePromptCacheAlert();
 
     const unsubScopeBadge = uiStore.subscribe(
@@ -436,6 +460,7 @@ export const App = defineComponent({
       stepsView.destroy();
       familyView.destroy();
       settingsView.destroy();
+      activationGate.destroy();
     });
 
     return {

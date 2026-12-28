@@ -3,6 +3,10 @@
  */
 
 import { homedir } from 'node:os';
+import {
+  DEFAULT_PLUGIN_UPDATE_REPO,
+  normalizePluginUpdateRepo,
+} from '../../shared/settings-normalization.mjs';
 import { DATA_DIR, lsRuntimeEndpoint } from '../core/environment.mjs';
 import { resolveEffectivePluginProxyUrl } from '../proxy/system-proxy.mjs';
 import { loadSettings } from '../settings/store.mjs';
@@ -89,6 +93,13 @@ export async function stopDefaultGitSyncDaemon() {
   }
 }
 
+function gitSyncShouldShareToken() {
+  return (
+    lsRuntimeEndpoint.addr !== 'test.invalid' ||
+    Boolean(String(process.env.AGY_USAGE_CONTROL_TEST_HOME || '').trim())
+  );
+}
+
 export async function executeGitSyncGetAction(data = {}, opts = {}) {
   const epCtx = resolveActionEndpoint(data, opts);
   if (!epCtx.ok) return buildEndpointErrorResponse(epCtx);
@@ -100,7 +111,11 @@ export async function executeGitSyncGetAction(data = {}, opts = {}) {
   }
   const mods = await gitSyncLoadModules();
   const dataDir = gitSyncResolveDataDir(opts);
-  const config = mods.configStore.readPublicSyncConfig(dataDir);
+  const homeDir = gitSyncResolveHomeDir(opts);
+  const config = mods.configStore.readPublicSyncConfig(dataDir, {
+    home: homeDir,
+    allowSharedFallback: gitSyncShouldShareToken(),
+  });
   const status = mods.configStore.readGitSyncRuntimeStatus(dataDir);
   return gitSyncJsonResponse(200, {
     ok: true,
@@ -124,16 +139,76 @@ export async function executeGitSyncPostAction(data = {}, opts = {}) {
   const homeDir = gitSyncResolveHomeDir(opts);
   const action = String(data?.action || '').trim().toLowerCase();
 
+  const shareTokOpts = {
+    home: homeDir,
+    mirrorToShared: gitSyncShouldShareToken(),
+    allowSharedFallback: gitSyncShouldShareToken(),
+  };
+
+  if (action === 'verify_github_token') {
+    const incomingTok = typeof data?.token === 'string' ? data.token.trim() : '';
+    const effectiveTok =
+      incomingTok || mods.configStore.readSyncSecretToken(dataDir, shareTokOpts);
+    if (!effectiveTok) {
+      return gitSyncJsonResponse(400, {
+        ok: false,
+        error: '请输入有效的 GitHub Personal Access Token',
+      });
+    }
+    const settings = loadSettings();
+    const targetRepo =
+      normalizePluginUpdateRepo(data?.updateRepo ?? settings?.pluginUpdateRepo) ||
+      DEFAULT_PLUGIN_UPDATE_REPO;
+    const probeRepoUrl = `https://github.com/${targetRepo}.git`;
+    let proxyUrl = '';
+    try {
+      proxyUrl = (await gitSyncResolveProxyForHost('github.com')) || '';
+    } catch {
+      proxyUrl = '';
+    }
+    const probe = await mods.engine.testRemoteRepository({
+      repoUrl: probeRepoUrl,
+      branch: 'main',
+      authMode: 'token',
+      token: effectiveTok,
+      proxyUrl,
+      timeoutMs: 15_000,
+    });
+    if (!probe.ok) {
+      return gitSyncJsonResponse(400, {
+        ok: false,
+        timedOut: Boolean(probe.timedOut),
+        error: probe.error || `无法使用该 Token 访问团队仓库 (${targetRepo})`,
+      });
+    }
+    mods.configStore.writeSyncSecretToken(dataDir, effectiveTok, shareTokOpts);
+    const curCfg = mods.configStore.readSyncConfig(dataDir);
+    if (curCfg.authMode !== 'token') {
+      mods.configStore.writeSyncConfig(dataDir, { ...curCfg, authMode: 'token' });
+    }
+    clearGitSyncStatusMemo();
+    opts?.onMutated?.();
+    defaultGitSyncScheduler?.reloadConfig?.();
+    return gitSyncJsonResponse(200, {
+      ok: true,
+      hasToken: true,
+      tokenHint: mods.configStore.maskSecretTokenHint(effectiveTok),
+      verifiedRepo: targetRepo,
+      remoteSha: probe.remoteSha || '',
+      telemetrySummary: readLocalGitSyncTelemetrySummary({ force: true }),
+    });
+  }
+
   if (action === 'save_config') {
     const rawCfg = data?.config && typeof data.config === 'object' ? data.config : data;
     const savedCfg = mods.configStore.writeSyncConfig(dataDir, rawCfg);
     if (typeof data?.token === 'string') {
       const trimmedTok = data.token.trim();
       if (trimmedTok || data?.clearToken === true) {
-        mods.configStore.writeSyncSecretToken(dataDir, trimmedTok);
+        mods.configStore.writeSyncSecretToken(dataDir, trimmedTok, shareTokOpts);
       }
     } else if (data?.clearToken === true) {
-      mods.configStore.writeSyncSecretToken(dataDir, '');
+      mods.configStore.writeSyncSecretToken(dataDir, '', shareTokOpts);
     }
     const curStatus = mods.configStore.readGitSyncRuntimeStatus(dataDir);
     const updatedStatus = mods.configStore.writeGitSyncRuntimeStatus(dataDir, {
@@ -157,7 +232,7 @@ export async function executeGitSyncPostAction(data = {}, opts = {}) {
     }
     return gitSyncJsonResponse(200, {
       ok: true,
-      config: mods.configStore.readPublicSyncConfig(dataDir),
+      config: mods.configStore.readPublicSyncConfig(dataDir, shareTokOpts),
       status: updatedStatus,
     });
   }
@@ -172,7 +247,7 @@ export async function executeGitSyncPostAction(data = {}, opts = {}) {
     const draftTok = typeof data?.token === 'string' && data.token.trim() ? data.token.trim() : '';
     const token =
       merged.authMode === 'token'
-        ? draftTok || mods.configStore.readSyncSecretToken(dataDir)
+        ? draftTok || mods.configStore.readSyncSecretToken(dataDir, shareTokOpts)
         : '';
     let proxyUrl = '';
     if (merged.proxyMode === 'follow_plugin') {

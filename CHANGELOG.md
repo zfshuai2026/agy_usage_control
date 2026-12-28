@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.0.2 (`agy-family` protocol `v0.7.30`)
+
+### Added
+- **Private GitHub Repository Token Auto-Updater**: `plugin-updater.mjs` and `catalog.mjs` now support private `zfshuai2026/agy_usage_control` update checks (`api.github.com` Contents API with `Bearer` token), memory-only Git Basic auth headers (`GIT_CONFIG_COUNT`) on staged Git fast-forward updates, and private Release asset / `zipball` downloads with automatic secret scrubbing.
+- **Mandatory Dual-Key Team Activation Gate**:
+  - Added full-panel `TeamActivationGate` lock screen, floating capsule `待激活团队配置` lock badge, `PreInvocation` 0-token chat interception until both **① Team Stats Board Invite Key (`agyfam://join?...`)** and **② Team Private Repo GitHub Token** are verified, plus `scripts/team-setup.mjs` CLI one-command onboarding helper.
+
 ## v1.0.1 (`agy-family` protocol `v0.7.30`)
 
 ### Updated

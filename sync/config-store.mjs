@@ -27,7 +27,7 @@ export function createDefaultSyncConfig() {
     enabled: false,
     repoUrl: DEFAULT_SYNC_REPO_URL,
     branch: 'main',
-    authMode: 'gh',
+    authMode: 'token',
     proxyMode: 'follow_plugin',
     pollIntervalSec: DEFAULT_SYNC_POLL_INTERVAL_SEC,
     debounceSec: DEFAULT_SYNC_DEBOUNCE_SEC,
@@ -238,6 +238,10 @@ export function syncCredentialsFilePath(dataDir) {
   return join(dataDir, 'sync-credentials.json');
 }
 
+export function sharedTeamGithubCredentialsPath(home = homedir()) {
+  return join(home, '.config', 'agy-family', 'team-github-credentials.json');
+}
+
 export function syncRuntimeStatusFilePath(dataDir) {
   return join(dataDir, 'git-sync-status.json');
 }
@@ -253,20 +257,46 @@ export function writeSyncConfig(dataDir, rawConfig) {
   return normalized;
 }
 
-export function readSyncSecretToken(dataDir) {
-  const raw = readJsonFileSafe(syncCredentialsFilePath(dataDir));
-  const tok = typeof raw?.token === 'string' ? raw.token.trim() : '';
-  return tok;
+export function readSyncSecretToken(
+  dataDir,
+  { home = homedir(), allowSharedFallback = false } = {}
+) {
+  if (dataDir) {
+    const raw = readJsonFileSafe(syncCredentialsFilePath(dataDir));
+    const tok = typeof raw?.token === 'string' ? raw.token.trim() : '';
+    if (tok) return tok;
+  }
+  if (allowSharedFallback && home) {
+    const sharedRaw = readJsonFileSafe(sharedTeamGithubCredentialsPath(home));
+    const sharedTok = typeof sharedRaw?.token === 'string' ? sharedRaw.token.trim() : '';
+    if (sharedTok) return sharedTok;
+  }
+  return '';
 }
 
-export function writeSyncSecretToken(dataDir, rawToken) {
+export function writeSyncSecretToken(
+  dataDir,
+  rawToken,
+  { home = homedir(), mirrorToShared = false } = {}
+) {
   const clean = String(rawToken ?? '').trim();
-  const credPath = syncCredentialsFilePath(dataDir);
-  if (!clean) {
-    rmSync(credPath, { force: true });
-    return '';
+  const payload = { version: 1, token: clean, updatedAtMs: Date.now() };
+  if (dataDir) {
+    const credPath = syncCredentialsFilePath(dataDir);
+    if (!clean) {
+      rmSync(credPath, { force: true });
+    } else {
+      writeJsonAtomicPrivate(credPath, payload);
+    }
   }
-  writeJsonAtomicPrivate(credPath, { version: 1, token: clean, updatedAtMs: Date.now() });
+  if (mirrorToShared && home) {
+    const sharedPath = sharedTeamGithubCredentialsPath(home);
+    if (!clean) {
+      rmSync(sharedPath, { force: true });
+    } else {
+      writeJsonAtomicPrivate(sharedPath, payload);
+    }
+  }
   return clean;
 }
 
@@ -277,9 +307,9 @@ export function maskSecretTokenHint(token) {
   return `${clean.slice(0, 4)}••••${clean.slice(-3)}`;
 }
 
-export function readPublicSyncConfig(dataDir) {
+export function readPublicSyncConfig(dataDir, opts = {}) {
   const config = readSyncConfig(dataDir);
-  const token = readSyncSecretToken(dataDir);
+  const token = readSyncSecretToken(dataDir, opts);
   return {
     ...config,
     hasToken: Boolean(token),

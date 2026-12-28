@@ -10,6 +10,7 @@
  */
 
 import { existsSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { threadId } from 'node:worker_threads';
 import { parseIsoMs } from '../metrics/measurement.mjs';
@@ -19,7 +20,7 @@ import {
   PLUGIN_MANIFEST_FILE,
   PLUGIN_ROOT,
 } from '../core/paths.mjs';
-import { REMOTE_CATALOG_CACHE_FILE, SETTINGS_FILE } from '../core/environment.mjs';
+import { DATA_DIR, LS_ADDR, REMOTE_CATALOG_CACHE_FILE, SETTINGS_FILE, lsRuntimeEndpoint } from '../core/environment.mjs';
 import {
   DEFAULT_PLUGIN_UPDATE_REPO,
   FORBIDDEN_UPSTREAM_UPDATE_REPOS,
@@ -855,4 +856,95 @@ export function getCloudStatus() {
     lastUpdateError: pluginUpdateState.lastError || null,
     lastUpdateErrorAtMs: Number(pluginUpdateState.lastErrorAtMs || 0),
   };
+}
+
+export function readConfiguredGithubUpdateToken() {
+  const activeAddr = lsRuntimeEndpoint.addr || LS_ADDR;
+  const localCred = loadJson(join(DATA_DIR, 'sync-credentials.json'), null);
+  const localTok = typeof localCred?.token === 'string' ? localCred.token.trim() : '';
+  if (localTok) return localTok;
+  const testHome = String(process.env.AGY_USAGE_CONTROL_TEST_HOME || '').trim();
+  if (activeAddr === 'test.invalid' && !testHome) return '';
+  const sharedCred = loadJson(
+    join(testHome || homedir(), '.config', 'agy-family', 'team-github-credentials.json'),
+    null
+  );
+  return typeof sharedCred?.token === 'string' ? sharedCred.token.trim() : '';
+}
+
+export function scrubUpdaterSecretText(rawMsg, ghToken = '') {
+  let out = String(rawMsg || '');
+  const clean = String(ghToken || '').trim();
+  if (clean && clean.length >= 4) {
+    out = out.split(clean).join('***');
+    const b64 = Buffer.from(`x-access-token:${clean}`, 'utf8').toString('base64');
+    out = out.split(b64).join('***');
+  }
+  return out.replace(/AUTHORIZATION:\s*(?:basic|bearer)\s+[^\s'"]+/gi, 'AUTHORIZATION: ***');
+}
+
+export function injectGithubGitAuthIntoEnv(baseEnv, remoteHost, rawRemoteUrl, ghToken) {
+  const cleanTok = String(ghToken || '').trim();
+  if (!cleanTok) return baseEnv;
+  if (
+    String(remoteHost || '').toLowerCase() !== 'github.com' ||
+    !/^https?:\/\//i.test(String(rawRemoteUrl || '').trim())
+  ) {
+    return baseEnv;
+  }
+  const envCopy = { ...(baseEnv || process.env) };
+  const b64 = Buffer.from(`x-access-token:${cleanTok}`, 'utf8').toString('base64');
+  const prevCount = Math.max(0, Number.parseInt(String(envCopy.GIT_CONFIG_COUNT || '0'), 10) || 0);
+  envCopy.GIT_CONFIG_COUNT = String(prevCount + 1);
+  envCopy[`GIT_CONFIG_KEY_${prevCount}`] = 'http.https://github.com/.extraheader';
+  envCopy[`GIT_CONFIG_VALUE_${prevCount}`] = `AUTHORIZATION: basic ${b64}`;
+  envCopy.GIT_TERMINAL_PROMPT = '0';
+  envCopy.GCM_INTERACTIVE = 'never';
+  return envCopy;
+}
+
+export async function resolveTeamUpdateZipCandidateTargets(
+  configuredTeamRepo,
+  publicCandidateUrls,
+  ghToken,
+  fetchRemoteFn
+) {
+  const targets = [];
+  if (ghToken) {
+    try {
+      const authHeaders = {
+        Accept: 'application/vnd.github+json',
+        Authorization: `Bearer ${ghToken}`,
+        'X-GitHub-Api-Version': '2022-11-28',
+      };
+      const relRes = await fetchRemoteFn(
+        `https://api.github.com/repos/${configuredTeamRepo}/releases/latest`,
+        { headers: authHeaders, timeoutMs: 8000, signal: AbortSignal.timeout(8000) }
+      );
+      if (relRes.ok) {
+        const relJson = await relRes.json();
+        const asset = Array.isArray(relJson?.assets)
+          ? relJson.assets.find((a) => a?.name === RELEASE_ZIP_ASSET_NAME && a?.url)
+          : null;
+        if (asset?.url) {
+          targets.push({
+            url: String(asset.url),
+            headers: { ...authHeaders, Accept: 'application/octet-stream' },
+          });
+        }
+      }
+    } catch {}
+    targets.push({
+      url: `https://api.github.com/repos/${configuredTeamRepo}/zipball/main`,
+      headers: {
+        Accept: 'application/vnd.github+json',
+        Authorization: `Bearer ${ghToken}`,
+        'X-GitHub-Api-Version': '2022-11-28',
+      },
+    });
+  }
+  for (const pubUrl of publicCandidateUrls) {
+    targets.push({ url: pubUrl, headers: {} });
+  }
+  return targets;
 }

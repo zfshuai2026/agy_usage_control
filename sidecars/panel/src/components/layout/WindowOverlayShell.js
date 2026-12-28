@@ -58,6 +58,7 @@ import { telemetryStore } from '../../store/telemetryState.js';
 import { triggerPluginUpdate } from '../../store/maintenanceActions.js';
 import { navigateToPluginUpdateFailure, uiStore } from '../../store/uiStore.js';
 
+import { isTeamPluginActivated } from './TeamActivationGate.js';
 import {
   CAPSULE_HOST_ID,
   PORTAL_HOST_ID,
@@ -965,6 +966,47 @@ export function mountWindowOverlay() {
           lastShowMulti = showMulti;
           lastSlotCount = slotKeys.length;
           updateResponsiveLayout();
+        }
+        syncOverlayPromptCacheAlert(null);
+        return;
+      }
+
+      if (!isTeamPluginActivated(telemetry)) {
+        lastRunningCount = 0;
+        patchAttr(multiBtn, 'hidden', true);
+        patchAttr(capsuleHost, 'data-multi', 'off');
+        if (panels.multiOpen) {
+          setMultiOpen(false, { immediate: true, skipRecordClosed: true });
+        }
+        patchAttr(updateDot, 'hidden', true);
+        patchAttr(topbarUpdateBtn, 'hidden', true);
+        applyCapsuleSlots([], { hasTelemetry: false });
+        patchAttr(gitSyncConflictBtn, 'hidden', false);
+        patchText(gitSyncConflictLabel, t('gate.capsuleLocked'));
+        patchAttr(gitSyncConflictBtn, 'title', t('gate.title'));
+        const curMountMode = resolveClientEffectiveOverlayMountMode(telemetry.settings);
+        zoneManager.syncLayout(telemetry.settings, {
+          mountMode: curMountMode,
+          forceZone: isForceTopbarOverlay() ? 'topbar' : null,
+          showMulti: false,
+          slotKeys: [],
+          isRunning: false,
+          isSlotHoverMode: false,
+          showUpdatePrompt: false,
+          composerAvailable: composerAvailableFlag,
+          popoverOpen: panels.popoverOpen,
+        });
+        const gateSig = `gate-locked|${curMountMode}`;
+        if (needsDockAfterTopology || lastCapsuleLayoutSig !== gateSig) {
+          lastShowMulti = false;
+          lastSlotCount = 0;
+          lastCapsuleLayoutSig = gateSig;
+          if (needsDockAfterTopology) {
+            needsDockAfterTopology = false;
+            ensureCapsuleDocked();
+          } else {
+            updateResponsiveLayout();
+          }
         }
         syncOverlayPromptCacheAlert(null);
         return;

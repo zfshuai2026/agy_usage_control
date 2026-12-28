@@ -6,7 +6,11 @@ import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { inspectAntigravityIntegration } from '../packages/cli/src/hook.mjs';
-import { runPluginHook, shouldDeferToActiveGlobalFamilyHook } from '../scripts/plugin-hook.mjs';
+import {
+  inspectTeamPluginActivationState,
+  runPluginHook,
+  shouldDeferToActiveGlobalFamilyHook,
+} from '../scripts/plugin-hook.mjs';
 import {
   applyCliStatusLineToSettingsObject,
   isLegacyAgyFamilyStatusLineCommand,
@@ -140,4 +144,86 @@ test('unified statusLine bridge upgrades legacy agy-family statusline command, u
   assert.ok(existsSync(familyQuotaCacheFile), 'agy-family quota-cache.json must be populated silently');
   const cachedQuota = JSON.parse(readFileSync(familyQuotaCacheFile, 'utf8'));
   assert.ok(cachedQuota.lastAccountKey && cachedQuota.accounts?.[cachedQuota.lastAccountKey]);
+});
+
+test('dual-key mandatory activation gate blocks unactivated PreInvocation prompts with 0 tokens and unlocks once both keys are configured', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'agy-uc-gate-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const env = { ANTIGRAVITY_GEMINI_DIR: join(home, '.gemini') };
+
+  // 1. Neither board invite key nor GitHub token configured -> 0-token block naming both missing keys
+  assert.deepEqual(inspectTeamPluginActivationState({ home, env }), {
+    ready: false,
+    hasBoardMembership: false,
+    hasGithubToken: false,
+  });
+  const blockedBoth = await runPluginHook('pre-invocation', {
+    home,
+    env,
+    payload: {
+      conversationId: 'conv-gate-1',
+      invocationNum: 0,
+      lastUserInput: '帮我检查一下代码',
+      hookEventName: 'PreInvocation',
+    },
+  });
+  assert.equal(blockedBoth.terminationBehavior, 'terminate');
+  const msgBoth = blockedBoth.injectSteps?.[0]?.errorMessage?.userMessage || '';
+  assert.match(msgBoth, /统计看板邀请密钥/);
+  assert.match(msgBoth, /团队私有仓库 GitHub Token/);
+
+  // 2. Only board invite key configured (missing GitHub token) -> still blocked
+  const famDir = join(home, '.config', 'agy-family');
+  mkdirSync(famDir, { recursive: true });
+  writeFileSync(
+    join(famDir, 'client.json'),
+    JSON.stringify({
+      version: 2,
+      activeId: 'primary',
+      memberships: [
+        {
+          id: 'primary',
+          url: 'https://family.18898818.xyz',
+          token: 'test-member-bearer-tok',
+          memberName: 'tester',
+        },
+      ],
+    })
+  );
+  const blockedMissingGh = await runPluginHook('pre-invocation', {
+    home,
+    env,
+    payload: {
+      conversationId: 'conv-gate-2',
+      invocationNum: 0,
+      lastUserInput: '帮我检查一下代码',
+      hookEventName: 'PreInvocation',
+    },
+  });
+  assert.equal(blockedMissingGh.terminationBehavior, 'terminate');
+  const msgMissingGh = blockedMissingGh.injectSteps?.[0]?.errorMessage?.userMessage || '';
+  assert.equal(msgMissingGh.includes('统计看板邀请密钥'), false);
+  assert.match(msgMissingGh, /团队私有仓库 GitHub Token/);
+
+  // 3. Configure team GitHub token -> dual-key gate unlocks and allows normal invocation
+  writeFileSync(
+    join(famDir, 'team-github-credentials.json'),
+    JSON.stringify({ version: 1, token: 'test_team_repo_pat_token_98765' })
+  );
+  assert.deepEqual(inspectTeamPluginActivationState({ home, env }), {
+    ready: true,
+    hasBoardMembership: true,
+    hasGithubToken: true,
+  });
+  const unlockedRes = await runPluginHook('pre-invocation', {
+    home,
+    env,
+    payload: {
+      conversationId: 'conv-gate-3',
+      invocationNum: 0,
+      lastUserInput: '帮我检查一下代码',
+      hookEventName: 'PreInvocation',
+    },
+  });
+  assert.deepEqual(unlockedRes, {});
 });

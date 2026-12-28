@@ -2306,3 +2306,61 @@ test('POST /api/plugin-update accepts slow updates asynchronously (HTTP 202) and
   assert.equal(h.getCloudStatus().currentPluginVersion, '1.6.5');
   assert.equal(h.getCloudStatus().isUpdating, false);
 });
+
+test('private team repository updater attaches Bearer token on GitHub Contents API and Basic extraheader on git fetch without leaking token', async () => {
+  const secretTok = 'test_private_repo_pat_token_abc123';
+  const seenRequests = [];
+  let seenFetchEnv = null;
+  const pluginRoot = '/Users/test/.gemini/config/plugins/agy-usage-control';
+  const vfs = new Map([
+    ['/test-data/sync-credentials.json', JSON.stringify({ version: 1, token: secretTok })],
+    [`${pluginRoot}/plugin.json`, JSON.stringify({ name: 'agy-usage-control', version: '1.0.1' })],
+    [`${pluginRoot}/sidecars/panel/main.mjs`, '// v1.0.1'],
+    [`${pluginRoot}/sidecars/panel/app.js`, '// v1.0.1'],
+    [`${pluginRoot}/sidecars/panel/styles.css`, '/* v1.0.1 */'],
+    [`${pluginRoot}/sidecars/panel/index.html`, '<html>v1.0.1</html>'],
+  ]);
+
+  const h = backendHarness({
+    hasGitDir: true,
+    pluginRootPath: pluginRoot,
+    pluginManifest: { name: 'agy-usage-control', version: '1.0.1' },
+    virtualFiles: vfs,
+    remoteFetch: async (url, { headers }) => {
+      seenRequests.push({ url: String(url), headers: { ...headers } });
+      return {
+        ok: true,
+        json: async () => ({
+          schemaVersion: 1,
+          catalogVersion: '2026.12.28.9',
+          latestPluginVersion: '1.0.2',
+        }),
+      };
+    },
+    execFileImpl: (_cmd, args, opts, cb) => {
+      const fn = typeof opts === 'function' ? opts : cb;
+      if (args.includes('remote') && args.includes('get-url')) {
+        return fn(null, 'https://github.com/zfshuai2026/agy_usage_control.git\n', '');
+      }
+      if (args.includes('rev-parse') && args.includes('--abbrev-ref')) return fn(null, 'main\n', '');
+      if (args.includes('fetch')) {
+        seenFetchEnv = opts?.env || null;
+        return fn(new Error(`fatal: network error while using ${secretTok}`), '', '');
+      }
+      return fn(null, '', '');
+    },
+  });
+
+  const catRes = await h.syncCloudCatalog({ force: true });
+  assert.equal(seenRequests.length, 1);
+  assert.match(seenRequests[0].url, /^https:\/\/api\.github\.com\/repos\/zfshuai2026\/agy_usage_control\/contents\/pricing-catalog\.json/);
+  assert.equal(seenRequests[0].headers.Authorization, `Bearer ${secretTok}`);
+  assert.equal(catRes.latestPluginVersion, '1.0.2');
+
+  const updRes = await h.performPluginUpdate({ isAuto: false });
+  assert.equal(updRes.ok, false);
+  assert.ok(seenFetchEnv, 'git fetch must receive private repo GIT_CONFIG auth env');
+  assert.equal(seenFetchEnv['GIT_CONFIG_KEY_0'], 'http.https://github.com/.extraheader');
+  assert.match(seenFetchEnv['GIT_CONFIG_VALUE_0'] || '', /^AUTHORIZATION: basic /);
+  assert.equal(String(updRes.message || '').includes(secretTok), false, 'error message must scrub plaintext token');
+});

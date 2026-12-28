@@ -1,31 +1,15 @@
 /**
- * @fileoverview 云端价格表同步与插件双通道更新器（Git Fast-Forward / Release ZIP 覆盖）。
- *
- * 核心能力与多重防御不变量：
- * 1. `syncCloudCatalog`：定期或手动从 GitHub 主干拉取最新 `pricing-catalog.json`，
- *    经 Schema 与可信域名白名单清洗后落盘至 `DATA_DIR/remote_pricing_cache.json` 并热更新内存价格字典；
- * 2. `performPluginUpdate` 严格执行以下防降级与防损坏门禁：
- *    - 开发仓库自动更新隔离：非 `.gemini/config/plugins/` 目录一律禁止后台自动更新（`dev_repo_auto_disabled`），
- *      且若手动更新撞上正在进行的后台自动检查，等待自动检查结束后再执行手动更新；
- *    - 全量工作区干净度门禁（含未跟踪文件）：执行 `git status --porcelain`（不带 `--untracked-files=no`），
- *      只要存在任何已修改或未跟踪文件（`??`），立即终止（`dirty_worktree`），绝不执行 `git stash`；
- *    - 分支门禁：仅允许 `main` 或 `release/*` 发布分支执行快进更新（`not_on_main_branch`），防止污染特性分支或游离 HEAD；
- *    - 强制远端版本门禁（Git 通道）：必须且只能从 `git show origin/<branch>:plugin.json` 解析出合法 SemVer，
- *      严禁回退使用缓存的 `cloudSyncState.latestPluginVersion`；仅当 `remoteVersion > previousVersion` 时才继续；
- *    - 提交拓扑与核心文件门禁：通过 `git merge-base --is-ancestor HEAD origin/<branch>` 确认本地无分叉提交（`diverged_worktree`）；
- *    - Git 通道防截断分阶段快进：先在独立 `GIT_INDEX_FILE` 临时目录检出目标提交并校验核心文件非空与 JS 语法，
- *      按 `git diff-tree` 增量更新非触发文件（不触碰 `.gitignore` 忽略文件），在落盘触发文件前原子推进 `HEAD` 与 `.git/index`，
- *      最后按序同步写入 `DEFERRED_UPDATE_TRIGGER_FILES`（`plugin.json` 压轴），防止宿主热重载强杀子进程导致 `styles.css` 0 字节与 `.git/index.lock` 残留；
- *    - ZIP 通道安全覆盖与多余旧文件裁剪：覆盖前备份关键文件，覆盖后清理新版已删除的旧源码文件，异常回滚时同步删除残留新文件。
+ * @fileoverview 云端价格表同步与插件双通道更新器（Git Fast-Forward / Release ZIP 覆盖，支持私有仓 Token 认证）。
  */
 
 import {
   CLOUD_CATALOG_URLS, CLOUD_SYNC_RETRY_COOLDOWN_MS, CLOUD_SYNC_TTL_MS,
   DEFAULT_ARCHIVE_FALLBACK_URL, DEFAULT_DOWNLOAD_URL, LEGACY_GITHUB_REPOS, OFFICIAL_GITHUB_REPO,
   RELEASE_ZIP_ASSET_NAME, UPSTREAM_PRICING_GITHUB_REPO,
-  cloudSyncState, compareSemver, getCloudStatus, isValidSemver,
-  pluginUpdateState, readInstalledPluginVersion, rebuildActiveCatalog, resolveConfiguredTeamUpdateRepo,
-  sanitizeCatalogPayload, isGitUpdateClaimActiveOnDisk, resolvePluginGitDir,
+  cloudSyncState, compareSemver, getCloudStatus, injectGithubGitAuthIntoEnv, isValidSemver,
+  pluginUpdateState, readConfiguredGithubUpdateToken, readInstalledPluginVersion,
+  rebuildActiveCatalog, resolveConfiguredTeamUpdateRepo, resolveTeamUpdateZipCandidateTargets,
+  sanitizeCatalogPayload, scrubUpdaterSecretText, isGitUpdateClaimActiveOnDisk, resolvePluginGitDir,
 } from '../pricing/catalog.mjs';
 import { DATA_DIR, LS_ADDR, REMOTE_CATALOG_CACHE_FILE, lsRuntimeEndpoint } from '../core/environment.mjs';
 import { PLUGIN_MANIFEST_FILE, PLUGIN_ROOT } from '../core/paths.mjs';
@@ -99,32 +83,31 @@ async function fetchPluginRemoteViaProxy(url, { headers = {}, timeoutMs = 15000,
 
 async function resolveGitNetworkExecOpts(remoteUrl = '') {
   const activeAddr = lsRuntimeEndpoint.addr || LS_ADDR;
-  if (activeAddr === 'test.invalid') return {};
+  const ghToken = readConfiguredGithubUpdateToken();
+  const remoteHost = extractGitRemoteHostname(remoteUrl);
+  const attachAuth = (envObj) => injectGithubGitAuthIntoEnv(envObj, remoteHost, remoteUrl, ghToken);
+  if (activeAddr === 'test.invalid') return ghToken ? { env: attachAuth(process.env) } : {};
   try {
     const settings = loadSettings();
     const mode = normalizeNetworkProxyMode(settings?.networkProxyMode);
-    const remoteHost = extractGitRemoteHostname(remoteUrl);
     const proxyUrl = await resolveEffectivePluginProxyUrl(remoteHost, { settings }).catch(() => '');
     if (!proxyUrl) {
-      if (mode !== 'off') return {};
+      if (mode !== 'off') return ghToken ? { env: attachAuth(process.env) } : {};
       const cleanedEnv = { ...process.env };
       let stripped = false;
       for (const key of PLUGIN_PROXY_ENV_KEYS) {
-        if (cleanedEnv[key] !== undefined) {
-          delete cleanedEnv[key];
-          stripped = true;
-        }
+        if (cleanedEnv[key] !== undefined) { delete cleanedEnv[key]; stripped = true; }
       }
-      return stripped ? { env: cleanedEnv } : {};
+      return stripped || ghToken ? { env: attachAuth(cleanedEnv) } : {};
     }
     const envCopy = { ...process.env };
     const bypass = settings?.networkProxyBypass || 'localhost,127.0.0.1,::1';
     for (const key of PLUGIN_PROXY_ENV_KEYS) {
       envCopy[key] = key.toLowerCase() === 'no_proxy' ? bypass : proxyUrl;
     }
-    return { env: envCopy };
+    return { env: attachAuth(envCopy) };
   } catch {
-    return {};
+    return ghToken ? { env: attachAuth(process.env) } : {};
   }
 }
 
@@ -672,22 +655,14 @@ export async function performPluginUpdate({ isAuto = false } = {}) {
     const configuredTeamRepo = resolveConfiguredTeamUpdateRepo(settingsSnapshot);
 
     try {
-      // 防自我覆盖硬门禁：未配置团队自有 GitHub 更新源时彻底锁死禁止任何覆盖更新
       if (!configuredTeamRepo) {
-        const disabledMsg =
-          '未配置团队自有 GitHub 更新源，已禁用覆盖更新（防止拉取原版 usage-monitor 覆盖合并代码）';
+        const disabledMsg = '未配置团队自有 GitHub 更新源，已禁用覆盖更新（防止拉取原版 usage-monitor 覆盖合并代码）';
         pluginUpdateState.lastError = isAuto ? null : disabledMsg;
         pluginUpdateState.lastErrorAtMs = isAuto ? 0 : Date.now();
         const result = {
-          ok: false,
-          skipped: true,
-          disabled: true,
-          mode: hasGit ? 'git' : 'zip',
-          reason: 'update_source_unconfigured',
-          previousVersion,
-          currentVersion: previousVersion,
-          message: disabledMsg,
-          updatedAtMs: Date.now(),
+          ok: false, skipped: true, disabled: true, mode: hasGit ? 'git' : 'zip',
+          reason: 'update_source_unconfigured', previousVersion, currentVersion: previousVersion,
+          message: disabledMsg, updatedAtMs: Date.now(),
         };
         pluginUpdateState.lastResult = result;
         return result;
@@ -938,9 +913,10 @@ export async function performPluginUpdate({ isAuto = false } = {}) {
         return result;
       }
 
+      const ghToken = readConfiguredGithubUpdateToken();
       const teamDownloadUrl = `https://github.com/${configuredTeamRepo}/releases/latest/download/${RELEASE_ZIP_ASSET_NAME}`;
       const teamArchiveUrl = `https://codeload.github.com/${configuredTeamRepo}/zip/refs/heads/main`;
-      const candidateUrls = [
+      const publicCandidateUrls = [
         cloudSyncState.downloadUrl &&
         String(cloudSyncState.downloadUrl).toLowerCase().includes(`/${configuredTeamRepo.toLowerCase()}/`)
           ? cloudSyncState.downloadUrl
@@ -951,8 +927,17 @@ export async function performPluginUpdate({ isAuto = false } = {}) {
           : teamArchiveUrl,
       ].filter(Boolean);
 
+      const candidateTargets = await resolveTeamUpdateZipCandidateTargets(
+        configuredTeamRepo,
+        publicCandidateUrls,
+        ghToken,
+        fetchPluginRemoteViaProxy
+      );
+      const candidateUrls = candidateTargets.map((item) => item.url);
+
       let lastZipErr = null;
-      for (const zipUrl of candidateUrls) {
+      for (const zipTarget of candidateTargets) {
+        const zipUrl = zipTarget.url;
         const stagingDir = join(DATA_DIR, `.update-staging-${Date.now()}`);
         const zipFile = join(stagingDir, 'bundle.zip');
         const extractDir = join(stagingDir, 'extracted');
@@ -960,6 +945,7 @@ export async function performPluginUpdate({ isAuto = false } = {}) {
         try {
           mkdirSync(extractDir, { recursive: true });
           const res = await fetchPluginRemoteViaProxy(zipUrl, {
+            headers: zipTarget.headers,
             timeoutMs: 25000,
             signal: AbortSignal.timeout(25000),
           });
@@ -1062,7 +1048,10 @@ export async function performPluginUpdate({ isAuto = false } = {}) {
           message: '另一个进程或 Worker 正在处理插件更新，请稍候重试', updatedAtMs: Date.now(),
         };
       }
-      const errMsg = err?.message || '插件更新失败';
+      const errMsg = scrubUpdaterSecretText(
+        err?.message || '插件更新失败',
+        readConfiguredGithubUpdateToken()
+      );
       pluginUpdateState.lastError = errMsg;
       pluginUpdateState.lastErrorAtMs = Date.now();
       const result = {
@@ -1093,13 +1082,15 @@ export async function performPluginUpdate({ isAuto = false } = {}) {
 export async function syncCloudCatalog({ force = false, urls = null } = {}) {
   if (cloudSyncState.inFlight) return cloudSyncState.inFlight;
   const effectiveTeamRepo = resolveConfiguredTeamUpdateRepo(loadSettings());
+  const ghToken = effectiveTeamRepo ? readConfiguredGithubUpdateToken() : '';
   const catalogTargetRepo = effectiveTeamRepo || UPSTREAM_PRICING_GITHUB_REPO;
+  const rawCatalogUrl = `https://raw.githubusercontent.com/${catalogTargetRepo}/main/pricing-catalog.json`;
+  const apiCatalogUrl = `https://api.github.com/repos/${catalogTargetRepo}/contents/pricing-catalog.json?ref=main`;
   const effectiveUrls = Array.isArray(urls) && urls.length > 0
     ? urls
-    : [
-        `https://raw.githubusercontent.com/${catalogTargetRepo}/main/pricing-catalog.json`,
-        `https://api.github.com/repos/${catalogTargetRepo}/contents/pricing-catalog.json?ref=main`,
-      ];
+    : ghToken
+      ? [apiCatalogUrl, rawCatalogUrl]
+      : [rawCatalogUrl, apiCatalogUrl];
   const now = Date.now();
   if (!force) {
     if (cloudSyncState.fetchedAtMs > 0 && now - cloudSyncState.fetchedAtMs < CLOUD_SYNC_TTL_MS) {
@@ -1122,12 +1113,19 @@ export async function syncCloudCatalog({ force = false, urls = null } = {}) {
         try {
           const sep = url.includes('?') ? '&' : '?';
           const reqUrl = force ? `${url}${sep}_t=${Date.now()}` : url;
+          const isApiUrl = url.startsWith('https://api.github.com/');
           const res = await fetchPluginRemoteViaProxy(reqUrl, {
             headers: {
-              Accept: url.startsWith('https://api.github.com/')
+              Accept: isApiUrl
                 ? 'application/vnd.github.raw+json'
                 : 'application/json',
               'Cache-Control': 'no-cache',
+              ...(ghToken && (isApiUrl || url.startsWith('https://raw.githubusercontent.com/'))
+                ? {
+                    Authorization: `Bearer ${ghToken}`,
+                    'X-GitHub-Api-Version': '2022-11-28',
+                  }
+                : {}),
             },
             timeoutMs: 4500,
             signal: AbortSignal.timeout(4500),

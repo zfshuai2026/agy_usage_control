@@ -27,6 +27,7 @@ const ROOT_WHITELIST = Object.freeze([
   'LICENSE-AGY-FAMILY',
   'assets/logo.svg',
   'scripts/plugin-hook.mjs',
+  'scripts/team-setup.mjs',
   'skills/family/SKILL.md',
   'skills/family/REFERENCE.md',
 ]);
@@ -61,7 +62,7 @@ const OPTIONAL_RUNTIME_SUBDIRS = Object.freeze([
 
 const ALLOWED_SUBDIR_EXT_RE = /\.(?:mjs|ps1|sh|json|swift|md)$/i;
 const FORBIDDEN_PATH_RE =
-  /(?:^|\/)(?:\.git|\.data|node_modules|plan|dist|test)(?:\/|$)|^sidecars\/panel\/(?:src|scripts)(?:\/|$)|^scripts\/(?!plugin-hook\.mjs$)|\.png$|\.jpg$|\.jpeg$|\.webp$|\.log$|\.dpapi$/i;
+  /(?:^|\/)(?:\.git|\.data|node_modules|plan|dist|test)(?:\/|$)|^sidecars\/panel\/(?:src|scripts)(?:\/|$)|^scripts\/(?!(?:plugin-hook|team-setup)\.mjs$)|\.png$|\.jpg$|\.jpeg$|\.webp$|\.log$|\.dpapi$/i;
 
 const CRC32_TABLE = (() => {
   const table = new Uint32Array(256);
