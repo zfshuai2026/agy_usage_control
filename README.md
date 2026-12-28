@@ -73,4 +73,4 @@ npm run pack:release
 
 ## 安全更新源机制
 
-内置自更新器（`sidecars/panel/backend/updater/plugin-updater.mjs`）已锁定仅允许从团队自有仓库（默认 `zhuangfushuai-sudo/agy_usage_control`）拉取 Release，彻底剔除上游原版仓库回退链路。可在面板 **「偏好设置 -> 常规 -> 版本更新 -> 团队更新源仓库」** 中修改为自定义 `owner/repo`，或清空保存以完全锁定禁用覆盖更新。
+内置自更新器（`sidecars/panel/backend/updater/plugin-updater.mjs`）已锁定仅允许从团队自有仓库（默认 `zfshuai2026/agy_usage_control`）拉取 Release，彻底剔除上游原版仓库回退链路。可在面板 **「偏好设置 -> 常规 -> 版本更新 -> 团队更新源仓库」** 中修改为自定义 `owner/repo`，或清空保存以完全锁定禁用覆盖更新。

@@ -19,13 +19,15 @@ export const DEFAULT_SYNC_POLL_INTERVAL_SEC = 300;
 export const DEFAULT_SYNC_DEBOUNCE_SEC = 10;
 export const DEFAULT_SYNC_GIT_TIMEOUT_MS = 15000;
 
+export const DEFAULT_SYNC_REPO_URL = 'https://github.com/zfshuai2026/teamdata_backup.git';
+
 export function createDefaultSyncConfig() {
   return {
     version: 1,
     enabled: false,
-    repoUrl: '',
+    repoUrl: DEFAULT_SYNC_REPO_URL,
     branch: 'main',
-    authMode: 'token',
+    authMode: 'gh',
     proxyMode: 'follow_plugin',
     pollIntervalSec: DEFAULT_SYNC_POLL_INTERVAL_SEC,
     debounceSec: DEFAULT_SYNC_DEBOUNCE_SEC,

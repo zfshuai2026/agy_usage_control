@@ -26,9 +26,9 @@
   ],
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/zhuangfushuai-sudo/agy_usage_control.git"
+    "url": "git+https://github.com/zfshuai2026/agy_usage_control.git"
   },
-  "homepage": "https://github.com/zhuangfushuai-sudo/agy_usage_control#readme",
+  "homepage": "https://github.com/zfshuai2026/agy_usage_control#readme",
   "keywords": [
     "antigravity",
     "usage-monitor",

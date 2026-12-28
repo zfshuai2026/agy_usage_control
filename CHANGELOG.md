@@ -23,5 +23,5 @@
   - Enforced 15s subprocess timeouts, silent offline/proxy exponential backoff, automatic inheritance of the plugin's Network Proxy (`127.0.0.1:10808`), isolated `0600` PAT storage, and zero-data-loss conflict backup branches (`conflict-backup/<host>-<timestamp>`) with panel & capsule conflict indicators.
 
 ### Security & Engineering Safeguards
-- **Updater Self-Overwrite Protection**: Replaced upstream fallback repository URLs with configurable `pluginUpdateRepo` (default `zhuangfushuai-sudo/agy_usage_control`; clearing disables overwrite updates).
+- **Updater Self-Overwrite Protection**: Replaced upstream fallback repository URLs with configurable `pluginUpdateRepo` (default `zfshuai2026/agy_usage_control`; clearing disables overwrite updates).
 - **Physically Independent Dual Scanners**: Preserved separate `READONLY` SQLite/Protobuf conversation scanners for local telemetry and `agy-family` tamper-evident odometer/watermark accounting.

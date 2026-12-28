@@ -534,7 +534,7 @@ export function normalizeStepTokenComboFormat(raw) {
   return parseStepTokenComboSegments(raw).join(':');
 }
 
-export const DEFAULT_PLUGIN_UPDATE_REPO = 'zhuangfushuai-sudo/agy_usage_control';
+export const DEFAULT_PLUGIN_UPDATE_REPO = 'zfshuai2026/agy_usage_control';
 export const FORBIDDEN_UPSTREAM_UPDATE_REPOS = Object.freeze([
   'yuhuan-dev/antigravity-usage-monitor',
   'yuhuan2498281558/antigravity-usage-monitor',

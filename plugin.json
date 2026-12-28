@@ -6,9 +6,9 @@
   "logo": "assets/logo.svg",
   "repository": {
     "type": "git",
-    "url": "https://github.com/zhuangfushuai-sudo/agy_usage_control.git"
+    "url": "https://github.com/zfshuai2026/agy_usage_control.git"
   },
-  "homepage": "https://github.com/zhuangfushuai-sudo/agy_usage_control#readme",
+  "homepage": "https://github.com/zfshuai2026/agy_usage_control#readme",
   "suggestedPrompts": [
     "Open the AGY Usage & Team Control panel",
     "Show token consumption for the current session",

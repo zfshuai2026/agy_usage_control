@@ -101,7 +101,7 @@ test('sanitizeCatalogPayload filters malformed/null/zero entries, untrusted URLs
   assert.ok(sanitized);
   assert.equal(sanitized.catalogVersion, '2026.11.03.9');
   assert.equal(sanitized.latestPluginVersion, '1.5.0');
-  assert.ok(sanitized.downloadUrl.startsWith('https://github.com/zhuangfushuai-sudo/agy_usage_control/'));
+  assert.ok(sanitized.downloadUrl.startsWith('https://github.com/zfshuai2026/agy_usage_control/'));
   assert.deepEqual(Object.keys(sanitized.pricing), ['gemini-4.5-ultra']);
   assert.equal(sanitized.pricing['gemini-4.5-ultra'].phases.length, 2);
   assert.equal(sanitized.pricing['gemini-4.5-ultra'].phases[0].input, 1.75);
@@ -299,7 +299,7 @@ test('cloud catalog sync fetches from GitHub raw URL and dynamically prices newl
 
   // Sync cloud catalog from GitHub
   const syncStatus = await h.syncCloudCatalog({ force: true });
-  assert.ok(fetchedUrl.startsWith('https://raw.githubusercontent.com/zhuangfushuai-sudo/agy_usage_control/main/pricing-catalog.json'));
+  assert.ok(fetchedUrl.startsWith('https://raw.githubusercontent.com/zfshuai2026/agy_usage_control/main/pricing-catalog.json'));
   assert.equal(syncStatus.source, 'remote');
   assert.equal(syncStatus.catalogVersion, '2026.11.03.2');
   assert.equal(syncStatus.latestPluginVersion, '1.5.0');
@@ -332,7 +332,7 @@ test('cloud catalog sync retries through GitHub Contents API when Raw is unreach
     ['raw.githubusercontent.com', 'application/json'],
     ['api.github.com', 'application/vnd.github.raw+json'],
   ]);
-  assert.equal(requests[1].parsed.pathname, '/repos/zhuangfushuai-sudo/agy_usage_control/contents/pricing-catalog.json');
+  assert.equal(requests[1].parsed.pathname, '/repos/zfshuai2026/agy_usage_control/contents/pricing-catalog.json');
   assert.equal(requests[1].parsed.searchParams.get('ref'), 'main');
   assert.equal(requests[1].parsed.searchParams.has('_t'), true);
   assert.equal(status.latestPluginVersion, '1.5.8');
@@ -583,13 +583,13 @@ test('team-locked updater: scrubs upstream yuhuan-dev/yuhuan2498281558 release o
   });
 
   const initialStatus = cacheH.getCloudStatus();
-  assert.equal(initialStatus.releaseUrl, 'https://github.com/zhuangfushuai-sudo/agy_usage_control/releases/latest');
-  assert.equal(initialStatus.downloadUrl, 'https://github.com/zhuangfushuai-sudo/agy_usage_control/releases/latest/download/agy-usage-control.zip');
+  assert.equal(initialStatus.releaseUrl, 'https://github.com/zfshuai2026/agy_usage_control/releases/latest');
+  assert.equal(initialStatus.downloadUrl, 'https://github.com/zfshuai2026/agy_usage_control/releases/latest/download/agy-usage-control.zip');
   assert.equal(initialStatus.latestPluginVersion, '1.0.0', 'upstream yuhuan-dev latestPluginVersion 9.9.9 must be ignored');
   assert.equal(initialStatus.updateAvailable, false);
 
   const synced = await cacheH.syncCloudCatalog({ force: true });
-  assert.ok(fetchedUrls[0].startsWith('https://raw.githubusercontent.com/zhuangfushuai-sudo/agy_usage_control/main/pricing-catalog.json'));
+  assert.ok(fetchedUrls[0].startsWith('https://raw.githubusercontent.com/zfshuai2026/agy_usage_control/main/pricing-catalog.json'));
   assert.equal(synced.catalogVersion, '2026.12.28.1');
   assert.equal(synced.latestPluginVersion, '1.1.0');
 

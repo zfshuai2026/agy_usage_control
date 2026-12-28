@@ -1,9 +1,9 @@
 {
   "version": 1,
   "enabled": false,
-  "repoUrl": "",
+  "repoUrl": "https://github.com/zfshuai2026/teamdata_backup.git",
   "branch": "main",
-  "authMode": "token",
+  "authMode": "gh",
   "proxyMode": "follow_plugin",
   "pollIntervalSec": 300,
   "debounceSec": 10,
