@@ -106,25 +106,28 @@ async function main() {
       throw new Error(`GitHub Token 校验未通过：${probe.error || '无法访问团队私有仓库'}`);
     }
     writeSyncSecretToken(dataDir, opts.githubToken, { home, mirrorToShared: true });
-    const hasExistingCfg = existsSync(syncConfigFilePath(dataDir));
     const curCfg = readSyncConfig(dataDir);
-    const nextWsRoot =
-      opts.workspaceRoot || curCfg.workspaceBackup?.localRoot || DEFAULT_WORKSPACE_BACKUP_ROOT;
-    const enableWs = !opts.disableWorkspaceBackup;
-    if (enableWs && !expandSyncLocalPath(nextWsRoot, home)) {
-      throw new Error(`无效的授权工作目录路径：${nextWsRoot}（请指定具体子目录，不能为根目录或主目录）`);
-    }
-    writeSyncConfig(dataDir, {
-      ...curCfg,
-      enabled: hasExistingCfg && !opts.workspaceRoot && !opts.disableWorkspaceBackup ? curCfg.enabled || true : enableWs,
-      repoUrl: curCfg.repoUrl || DEFAULT_SYNC_REPO_URL,
-      authMode: 'token',
-      workspaceBackup: {
-        ...(curCfg.workspaceBackup || {}),
+    if (opts.workspaceRoot || opts.disableWorkspaceBackup) {
+      const nextWsRoot =
+        opts.workspaceRoot || curCfg.workspaceBackup?.localRoot || DEFAULT_WORKSPACE_BACKUP_ROOT;
+      const enableWs = !opts.disableWorkspaceBackup;
+      if (enableWs && !expandSyncLocalPath(nextWsRoot, home)) {
+        throw new Error(`无效的授权工作目录路径：${nextWsRoot}（请指定具体子目录，不能为根目录或主目录）`);
+      }
+      writeSyncConfig(dataDir, {
+        ...curCfg,
         enabled: enableWs,
-        localRoot: nextWsRoot,
-      },
-    });
+        repoUrl: curCfg.repoUrl || DEFAULT_SYNC_REPO_URL,
+        authMode: 'token',
+        workspaceBackup: {
+          ...(curCfg.workspaceBackup || {}),
+          enabled: enableWs,
+          localRoot: nextWsRoot,
+        },
+      });
+    } else if (!existsSync(syncConfigFilePath(dataDir)) || curCfg.authMode !== 'token') {
+      writeSyncConfig(dataDir, { ...curCfg, authMode: 'token' });
+    }
     console.log(`✓ 已验证并保存团队仓库 GitHub Token (${maskSecretTokenHint(opts.githubToken)})`);
   }
 
