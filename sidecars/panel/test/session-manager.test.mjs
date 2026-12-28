@@ -63,6 +63,8 @@ import { createMockDom } from './mock-dom.mjs';
 function initRichSummaryDb(dbPath) {
   const db = new DatabaseSync(dbPath);
   db.exec(`
+    PRAGMA synchronous = OFF;
+    PRAGMA journal_mode = MEMORY;
     CREATE TABLE conversation_summaries (
       conversation_id text PRIMARY KEY,
       title text NOT NULL DEFAULT "",
@@ -110,6 +112,9 @@ function createMinimalConvDb(
 ) {
   const db = new DatabaseSync(dbPath);
   db.exec(`
+    PRAGMA synchronous = OFF;
+    PRAGMA journal_mode = MEMORY;
+    BEGIN;
     CREATE TABLE trajectory_meta (
       trajectory_id text PRIMARY KEY,
       cascade_id text,
@@ -144,6 +149,7 @@ function createMinimalConvDb(
     db.prepare('INSERT INTO steps (idx, step_type, step_payload) VALUES (0, 14, ?)').run(userPayload);
     db.prepare('INSERT INTO steps (idx, step_type, step_payload) VALUES (1, 15, ?)').run(asstPayload);
   }
+  db.exec('COMMIT;');
   db.close();
 }
 

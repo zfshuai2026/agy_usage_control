@@ -57,7 +57,7 @@ jobs:
 
       - name: Run panel test suite
         shell: bash
-        run: cd sidecars/panel && node --import ./scripts/no-test-keychain.mjs --test --test-timeout=120000 --test-concurrency=4 test/*.test.mjs
+        run: cd sidecars/panel && node --import ./scripts/no-test-keychain.mjs --test --test-timeout=300000 --test-concurrency=4 test/*.test.mjs
 
       - name: Verify host-i18n packs
         shell: bash
