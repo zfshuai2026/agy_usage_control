@@ -6,6 +6,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   expandSyncLocalPath,
+  expandWorkspaceLocalRoots,
+  isBlockedWorkspaceRootPath,
   normalizeRepoSubdir,
   normalizeSyncRepoUrl,
   readGitSyncRuntimeStatus,
@@ -17,7 +19,9 @@ import { scrubSecretsFromGitOutput } from '../sync/git-runner.mjs';
 import {
   acknowledgeMappingConflict,
   discoverWorkspaceBackupRules,
+  isSuppressedTiSdkOrJunkDir,
   isTiCcsProjectDir,
+  syncDirectoryTree,
   syncRepositoryOnce,
   testRemoteRepository,
 } from '../sync/mirror-engine.mjs';
@@ -427,4 +431,123 @@ test('authorized workspace backup archives TI DSP CCS projects under <member/hos
     ),
     'int main(void) { return 0; }\n'
   );
+});
+
+test('TI official SDK suites (C2000Ware, controlSUITE, MotorControl_SDK, ccs*, .tirex, C:\\ti), Downloads/temp/bak junk, and >95MB files are suppressed across multi-root workspaces', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-gitsync-sdk-suppress-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  // 1. Root path blockers reject C:\ti, D:\ti, ~/ti, ~/Downloads, C2000Ware roots, while allowing semicolon-separated multi-roots
+  assert.equal(isBlockedWorkspaceRootPath('C:\\ti', root), true);
+  assert.equal(isBlockedWorkspaceRootPath('D:\\ti', root), true);
+  assert.equal(isBlockedWorkspaceRootPath(join(root, 'ti'), root), true);
+  assert.equal(isBlockedWorkspaceRootPath(join(root, 'Downloads'), root), true);
+  assert.equal(isBlockedWorkspaceRootPath(join(root, 'C2000Ware_5_02_00_00'), root), true);
+  assert.deepEqual(
+    expandWorkspaceLocalRoots('~/DSP_Work_A; ~/Downloads; ~/ti; ~/DSP_Work_B', root),
+    [join(root, 'DSP_Work_A'), join(root, 'DSP_Work_B')]
+  );
+
+  // 2. Populate authorized workspace roots with BOTH real CCS projects AND massive simulated TI SDK / junk traps
+  const workA = join(root, 'DSP_Work_A');
+  const workB = join(root, 'DSP_Work_B');
+
+  // Real user CCS project in workA
+  const realLlc = join(workA, 'OBC_LLC_3kW_User');
+  mkdirSync(realLlc, { recursive: true });
+  writeFileSync(join(realLlc, '.ccsproject'), '<projectOptions/>', 'utf8');
+  writeFileSync(join(realLlc, 'llc_isr.c'), 'void llc_isr(void) {}\n', 'utf8');
+
+  // Real user CCS project in workB
+  const realPfc = join(workB, 'TotemPole_PFC_F280039C');
+  mkdirSync(realPfc, { recursive: true });
+  writeFileSync(join(realPfc, '.ccsproject'), '<projectOptions/>', 'utf8');
+  writeFileSync(join(realPfc, 'pfc_ctrl.c'), 'void pfc_ctrl(void) {}\n', 'utf8');
+
+  // Trap 1: C2000Ware_5_02_00_00 with official .ccsproject example inside
+  const trapC2000WareEx = join(
+    workA,
+    'C2000Ware_5_02_00_00',
+    'driverlib',
+    'f28004x',
+    'examples',
+    'epwm_ex1'
+  );
+  mkdirSync(trapC2000WareEx, { recursive: true });
+  writeFileSync(join(trapC2000WareEx, '.ccsproject'), '<projectOptions/>', 'utf8');
+
+  // Trap 2: controlSUITE, MotorControl_SDK, ccs1280 IDE folder, and `ti/` install root
+  for (const trapRel of [
+    ['controlSUITE', 'development_kits', 'HVPSFB_v1.1'],
+    ['MotorControl_SDK_5_01_00_00', 'solutions', 'tmdshvmtrinspin'],
+    ['ccs1280', 'ccs', 'eclipse'],
+    ['ti', 'c2000', 'example_proj'],
+  ]) {
+    const p = join(workA, ...trapRel);
+    mkdirSync(p, { recursive: true });
+    writeFileSync(join(p, '.ccsproject'), '<projectOptions/>', 'utf8');
+  }
+
+  // Trap 3: Renamed custom folder that actually contains `.tirex` or `driverlib` + `device_support`
+  const renamedSdk = join(workA, 'TI_Official_Package');
+  mkdirSync(join(renamedSdk, '.tirex'), { recursive: true });
+  mkdirSync(join(renamedSdk, 'ex_adc'), { recursive: true });
+  writeFileSync(join(renamedSdk, 'ex_adc', '.ccsproject'), '<projectOptions/>', 'utf8');
+
+  const renamedWare = join(workB, 'My_Copied_SDK_Tree');
+  mkdirSync(join(renamedWare, 'driverlib'), { recursive: true });
+  mkdirSync(join(renamedWare, 'device_support', 'ex1'), { recursive: true });
+  writeFileSync(join(renamedWare, 'device_support', 'ex1', '.ccsproject'), '<projectOptions/>', 'utf8');
+
+  // Trap 4: Downloads, Temp, and `.bak` / `历史备份` junk directories
+  for (const junkName of ['Downloads', 'Temp', 'OBC_LLC_old.bak', '历史备份_2025', 'temp_extract']) {
+    const jp = join(workB, junkName);
+    mkdirSync(jp, { recursive: true });
+    writeFileSync(join(jp, '.ccsproject'), '<projectOptions/>', 'utf8');
+  }
+
+  assert.equal(isSuppressedTiSdkOrJunkDir('C2000Ware_5_02_00_00'), true);
+  assert.equal(isSuppressedTiSdkOrJunkDir('controlSUITE'), true);
+  assert.equal(isSuppressedTiSdkOrJunkDir('MotorControl_SDK_5_01_00_00'), true);
+  assert.equal(isSuppressedTiSdkOrJunkDir('ccs1280', join(workA, 'ccs1280')), true);
+  assert.equal(isSuppressedTiSdkOrJunkDir('ti', join(workA, 'ti')), true);
+  assert.equal(isSuppressedTiSdkOrJunkDir('TI_Official_Package', renamedSdk), true);
+  assert.equal(isSuppressedTiSdkOrJunkDir('My_Copied_SDK_Tree', renamedWare), true);
+  assert.equal(isSuppressedTiSdkOrJunkDir('OBC_LLC_3kW_User', realLlc), false);
+
+  const rules = discoverWorkspaceBackupRules({
+    workspaceBackup: {
+      enabled: true,
+      localRoot: '~/DSP_Work_A; ~/DSP_Work_B',
+      matchMode: 'all-projects',
+    },
+    homeDir: root,
+    hostName: 'DSP-BENCH-01',
+  });
+
+  // ONLY the 2 genuine user projects are discovered; ALL 10 TI SDK / toolchain / junk traps are pruned at depth-0!
+  assert.deepEqual(
+    rules.map((r) => r.repoSubdir).sort(),
+    [
+      'DSP-BENCH-01/OBC_LLC_3kW_User',
+      'DSP-BENCH-01/TotemPole_PFC_F280039C',
+    ]
+  );
+
+  // 3. Oversize file guard: files > maxFileSizeBytes are skipped during upload AND preserved untouched locally during reverse sync
+  const mirrorSample = join(root, 'mirror-sample');
+  writeFileSync(join(realLlc, 'huge_scope_capture.wfm'), 'X'.repeat(4096), 'utf8');
+  syncDirectoryTree(realLlc, mirrorSample, {
+    deleteExtraneous: true,
+    maxFileSizeBytes: 1024,
+  });
+  assert.equal(existsSync(join(mirrorSample, 'llc_isr.c')), true);
+  assert.equal(existsSync(join(mirrorSample, 'huge_scope_capture.wfm')), false);
+
+  // Reverse sync (mirror -> local) must NOT delete the local oversize waveform file!
+  syncDirectoryTree(mirrorSample, realLlc, {
+    deleteExtraneous: true,
+    maxFileSizeBytes: 1024,
+  });
+  assert.equal(existsSync(join(realLlc, 'huge_scope_capture.wfm')), true);
 });

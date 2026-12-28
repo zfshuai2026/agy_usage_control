@@ -216,15 +216,15 @@ export async function executeGitSyncPostAction(data = {}, opts = {}) {
     };
     const previewNorm = mods.configStore.normalizeSyncConfig(mergedInput);
     if (previewNorm.enabled && previewNorm.workspaceBackup?.enabled) {
-      const absWs = mods.configStore.expandSyncLocalPath(
+      const absWsRoots = mods.configStore.expandWorkspaceLocalRoots(
         previewNorm.workspaceBackup.localRoot,
         homeDir
       );
-      if (!absWs) {
+      if (absWsRoots.length === 0) {
         return gitSyncJsonResponse(400, {
           ok: false,
           error:
-            '请指定具体的本地授权工作子目录（如 ~/TeamProjects 或 D:\\TeamProjects），不能直接指定磁盘根目录或用户主目录',
+            '请指定具体的授权工作子目录（多个目录可用 ; 分隔，如 D:\\DSP_Work; E:\\Projects），不能指定磁盘根、用户主目录、Downloads 或 C:\\ti 等官方 SDK 安装根目录',
         });
       }
     }

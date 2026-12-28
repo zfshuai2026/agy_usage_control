@@ -26,6 +26,7 @@ import { basename, dirname, join, posix } from 'node:path';
 import {
   DEFAULT_IGNORED_BUILD_DIRS,
   expandSyncLocalPath,
+  expandWorkspaceLocalRoots,
   normalizeRepoSubdir,
   readGitSyncRuntimeStatus,
   readSyncConfig,
@@ -36,6 +37,8 @@ import {
 } from './config-store.mjs';
 import { runGitCommand } from './git-runner.mjs';
 
+export const DEFAULT_MAX_SYNC_SINGLE_FILE_BYTES = 95 * 1024 * 1024; // 95 MB (guards against GitHub GH001 100MB limit)
+
 const IGNORED_SYNC_ENTRY_NAMES = new Set([
   '.git',
   '.DS_Store',
@@ -43,7 +46,83 @@ const IGNORED_SYNC_ENTRY_NAMES = new Set([
   '.metadata',
   'RemoteSystemsTempFiles',
   'node_modules',
+  '__MACOSX',
+  '$RECYCLE.BIN',
+  'System Volume Information',
 ]);
+
+const TI_SDK_OR_TOOLCHAIN_DIR_RE =
+  /^(?:c2000ware|controlsuite|motorcontrol[-_]?sdk|digitalpower[-_]?sdk|powersuite|simplelink[-_]|tivaware|mspware|mmwave[-_]?sdk|processor[-_]?sdk|mcsdk|bios[-_]?mcsdk|pdk[-_]|ti-cgt-|xdctools[-_]|sysbios[-_]|bios_\d|sysconfig[-_]|uniflash[-_]|tirex|guicomposer|energia[-_]|grace[-_]|hercules)/i;
+
+const TI_INSTALL_CHILD_RE =
+  /^(?:ccs(?:v?\d+|\d+|$)|c2000|c2000ware|controlsuite|xdctools|ti-cgt-|tirex|uniflash|sysconfig)/i;
+
+const JUNK_OR_TEMP_DIR_NAMES_LOWER = new Set([
+  'downloads',
+  'download',
+  'temp',
+  'tmp',
+  'cache',
+  '$recycle.bin',
+  'system volume information',
+  'recycler',
+  'recycled',
+  'appdata',
+  '__macosx',
+]);
+
+const JUNK_ARCHIVE_OR_BACKUP_DIR_RE =
+  /(?:\.(?:tmp|temp|bak|old|orig|extract)$)|(?:^(?:~\$|\._))|(?:(?:^|[-_\s])(?:old[-_]?backup|temp[-_]?extract|历史备份|旧版备份|临时解压)(?:$|[-_\s\d()]))/i;
+
+/**
+ * 抑制 TI 官方 SDK / 工具链安装目录（如 `C2000Ware`、`controlSUITE`、`MotorControl_SDK`、`ccs1280`、`ti-cgt-*`）、
+ * 含 `.tirex` 官方例程包的 SDK 目录，以及下载目录、回收站、临时解压包与旧备份废稿目录，防止误扫数千个官方例程。
+ */
+export function isSuppressedTiSdkOrJunkDir(dirName, dirAbsPath = '') {
+  const name = String(dirName || '').trim();
+  if (!name) return true;
+  const lower = name.toLowerCase();
+
+  if (JUNK_OR_TEMP_DIR_NAMES_LOWER.has(lower)) return true;
+  if (JUNK_ARCHIVE_OR_BACKUP_DIR_RE.test(name)) return true;
+  if (TI_SDK_OR_TOOLCHAIN_DIR_RE.test(name)) return true;
+
+  // Code Composer Studio IDE installation dir (`ccs`, `ccs1280`, `ccsv12`) vs a user project named `ccs...`
+  if (/^ccs(?:v?\d+|\d+)?$/i.test(name)) {
+    if (!dirAbsPath || !existsSync(join(dirAbsPath, '.ccsproject'))) {
+      return true;
+    }
+  }
+
+  if (dirAbsPath && existsSync(dirAbsPath)) {
+    // Official TI Resource Explorer SDK root marker (`.tirex` or `package.tirex.json`)
+    if (
+      existsSync(join(dirAbsPath, '.tirex')) ||
+      existsSync(join(dirAbsPath, 'package.tirex.json'))
+    ) {
+      return true;
+    }
+    // Extracted C2000Ware / controlSUITE root even if renamed by user (contains both `driverlib` and `device_support`)
+    if (
+      existsSync(join(dirAbsPath, 'driverlib')) &&
+      existsSync(join(dirAbsPath, 'device_support')) &&
+      !existsSync(join(dirAbsPath, '.ccsproject'))
+    ) {
+      return true;
+    }
+    // Top-level `ti` installation container (`C:\ti` or `D:\DSP\ti`) containing CCS or SDKs
+    if (lower === 'ti') {
+      try {
+        const subEntries = readdirSync(dirAbsPath, { withFileTypes: true });
+        if (subEntries.some((e) => e.isDirectory() && TI_INSTALL_CHILD_RE.test(e.name))) {
+          return true;
+        }
+      } catch {}
+    }
+  }
+
+  return false;
+}
 
 /**
  * 识别一个目录是否为完整的 TI DSP Code Composer Studio (CCS) 工程根目录。
@@ -167,7 +246,11 @@ function filesAreIdentical(fileA, fileB) {
 export function syncDirectoryTree(
   srcDir,
   dstDir,
-  { deleteExtraneous = true, ignoredDirNames = null } = {}
+  {
+    deleteExtraneous = true,
+    ignoredDirNames = null,
+    maxFileSizeBytes = DEFAULT_MAX_SYNC_SINGLE_FILE_BYTES,
+  } = {}
 ) {
   let copied = 0;
   let deleted = 0;
@@ -177,11 +260,13 @@ export function syncDirectoryTree(
     if (deleteExtraneous && existsSync(dstDir)) {
       for (const entry of readdirSync(dstDir)) {
         const dstPath = join(dstDir, entry);
-        let isDir = false;
+        let lst = null;
         try {
-          isDir = lstatSync(dstPath).isDirectory();
+          lst = lstatSync(dstPath);
         } catch {}
+        const isDir = Boolean(lst?.isDirectory());
         if (shouldIgnoreSyncEntry(entry, isDir, ignoredDirLower)) continue;
+        if (lst?.isFile() && maxFileSizeBytes > 0 && lst.size > maxFileSizeBytes) continue;
         rmSync(dstPath, { recursive: true, force: true });
         deleted += 1;
       }
@@ -199,13 +284,19 @@ export function syncDirectoryTree(
     const lst = lstatSync(srcPath);
     if (lst.isSymbolicLink()) continue;
     if (shouldIgnoreSyncEntry(entry.name, lst.isDirectory(), ignoredDirLower)) continue;
+    if (lst.isDirectory() && isSuppressedTiSdkOrJunkDir(entry.name, srcPath)) continue;
+    if (lst.isFile() && maxFileSizeBytes > 0 && lst.size > maxFileSizeBytes) continue;
     seenNames.add(entry.name);
 
     if (lst.isDirectory()) {
       if (existsSync(dstPath) && !lstatSync(dstPath).isDirectory()) {
         rmSync(dstPath, { recursive: true, force: true });
       }
-      const sub = syncDirectoryTree(srcPath, dstPath, { deleteExtraneous, ignoredDirNames });
+      const sub = syncDirectoryTree(srcPath, dstPath, {
+        deleteExtraneous,
+        ignoredDirNames,
+        maxFileSizeBytes,
+      });
       copied += sub.copied;
       deleted += sub.deleted;
     } else if (lst.isFile()) {
@@ -224,11 +315,14 @@ export function syncDirectoryTree(
     for (const dstEntry of readdirSync(dstDir)) {
       if (seenNames.has(dstEntry)) continue;
       const dstPath = join(dstDir, dstEntry);
-      let isDir = false;
+      let dstLst = null;
       try {
-        isDir = lstatSync(dstPath).isDirectory();
+        dstLst = lstatSync(dstPath);
       } catch {}
+      const isDir = Boolean(dstLst?.isDirectory());
       if (shouldIgnoreSyncEntry(dstEntry, isDir, ignoredDirLower)) continue;
+      if (isDir && isSuppressedTiSdkOrJunkDir(dstEntry, dstPath)) continue;
+      if (dstLst?.isFile() && maxFileSizeBytes > 0 && dstLst.size > maxFileSizeBytes) continue;
       rmSync(dstPath, { recursive: true, force: true });
       deleted += 1;
     }
@@ -255,8 +349,8 @@ export function discoverWorkspaceBackupRules({
   maxDepth = 3,
 } = {}) {
   if (!workspaceBackup || !workspaceBackup.enabled) return [];
-  const absRoot = expandSyncLocalPath(workspaceBackup.localRoot, homeDir);
-  if (!absRoot) return [];
+  const absRoots = expandWorkspaceLocalRoots(workspaceBackup.localRoot, homeDir);
+  if (absRoots.length === 0) return [];
 
   const ownerPrefix = resolveWorkspaceOwnerPrefix({
     configOwnerPrefix: workspaceBackup.ownerPrefix,
@@ -288,7 +382,9 @@ export function discoverWorkspaceBackupRules({
     });
   };
 
-  if (existsSync(absRoot)) {
+  for (const absRoot of absRoots) {
+    if (!existsSync(absRoot)) continue;
+    if (isSuppressedTiSdkOrJunkDir(basename(absRoot), absRoot)) continue;
     if (isTiCcsProjectDir(absRoot)) {
       const rootSlug = sanitizeArchiveSegment(basename(absRoot), 'ccs-project');
       registerProjectRule(rootSlug, absRoot, true);
@@ -312,6 +408,9 @@ export function discoverWorkspaceBackupRules({
           } catch {
             continue;
           }
+          // 核心抑制门禁：遇到 C2000Ware / controlSUITE / MotorControl_SDK / ccs12xx / .tirex / 下载或旧备份目录，在 0 层直接剪枝跳过！
+          if (isSuppressedTiSdkOrJunkDir(ent.name, childAbs)) continue;
+
           const nextParts = [...relParts, ent.name];
           if (isTiCcsProjectDir(childAbs)) {
             registerProjectRule(nextParts.join('/'), childAbs, true);
@@ -330,8 +429,9 @@ export function discoverWorkspaceBackupRules({
     }
   }
 
-  // 远端双向恢复：若镜像仓 `<ownerPrefix>/` 下已有备份工程且本机尚未存在（非本机已同步后主动移走），自动加入拉取恢复队列
-  if (mirrorDir && !isTiCcsProjectDir(absRoot)) {
+  // 远端双向恢复：默认恢复至首个授权工作根目录 absRoots[0]
+  const primaryAbsRoot = absRoots[0];
+  if (mirrorDir && primaryAbsRoot && !isTiCcsProjectDir(primaryAbsRoot)) {
     const mirrorOwnerDir = join(mirrorDir, ownerPrefix);
     if (existsSync(mirrorOwnerDir)) {
       const scanRemoteProjects = (dirPath, relParts, depth) => {
@@ -352,7 +452,7 @@ export function discoverWorkspaceBackupRules({
             const repoSubdir = normalizeRepoSubdir(posix.join(ownerPrefix, relPosix));
             if (repoSubdir && !rulesBySubdir.has(repoSubdir)) {
               const ruleId = makeWorkspaceRuleId(repoSubdir);
-              const targetAbs = join(absRoot, ...relParts);
+              const targetAbs = join(primaryAbsRoot, ...relParts);
               if (!existsSync(targetAbs) && !prevRules?.[ruleId]?.lastSha) {
                 registerProjectRule(relPosix, targetAbs, isTiCcsProjectDir(dirPath));
               }
@@ -363,6 +463,7 @@ export function discoverWorkspaceBackupRules({
         for (const ent of entries) {
           if (!ent.isDirectory() || ent.name.startsWith('.')) continue;
           if (shouldIgnoreSyncEntry(ent.name, true, ignoredDirLower)) continue;
+          if (isSuppressedTiSdkOrJunkDir(ent.name, join(dirPath, ent.name))) continue;
           scanRemoteProjects(join(dirPath, ent.name), [...relParts, ent.name], depth + 1);
         }
       };
@@ -544,13 +645,16 @@ export async function syncRepositoryOnce({
     }))
     .filter((m) => m.enabled && m.repoSubdir && m.absLocalPath);
 
-  const absWorkspaceRoot = config.workspaceBackup?.enabled
-    ? expandSyncLocalPath(config.workspaceBackup.localRoot, homeDir)
-    : '';
-  if (absWorkspaceRoot && !existsSync(absWorkspaceRoot)) {
-    try {
-      mkdirSync(absWorkspaceRoot, { recursive: true });
-    } catch {}
+  const absWorkspaceRoots = config.workspaceBackup?.enabled
+    ? expandWorkspaceLocalRoots(config.workspaceBackup.localRoot, homeDir)
+    : [];
+  const absWorkspaceRoot = absWorkspaceRoots[0] || '';
+  for (const rootDir of absWorkspaceRoots) {
+    if (!existsSync(rootDir)) {
+      try {
+        mkdirSync(rootDir, { recursive: true });
+      } catch {}
+    }
   }
 
   const mirrorDir = resolveMirrorDir(dataDir, config.repoUrl, config.branch);

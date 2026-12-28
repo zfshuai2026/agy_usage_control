@@ -243,6 +243,83 @@ export function normalizeRepoSubdir(rawSubdir) {
   return norm.slice(0, 240);
 }
 
+const BLOCKED_ROOT_SEGMENTS_LOWER = new Set([
+  'windows',
+  'program files',
+  'program files (x86)',
+  'programdata',
+  'system volume information',
+  '$recycle.bin',
+  'recovery',
+  'perflogs',
+  'system',
+  'library',
+  'applications',
+  'usr',
+  'bin',
+  'sbin',
+  'etc',
+  'var',
+]);
+
+const BLOCKED_HOME_CHILD_LOWER = new Set([
+  'downloads',
+  'library',
+  'appdata',
+  'applications',
+  '.Trash'.toLowerCase(),
+  '.gemini',
+  '.config',
+  '.ssh',
+]);
+
+export function isBlockedWorkspaceRootPath(resolvedPath, home = homedir()) {
+  const clean = String(resolvedPath || '').trim();
+  if (!clean) return true;
+  const norm = clean.replace(/\\/g, '/').replace(/\/+$/, '');
+  if (!norm || norm === '/' || /^[A-Za-z]:$/i.test(norm)) return true;
+
+  const homeNorm = home ? resolve(home).replace(/\\/g, '/').replace(/\/+$/, '') : '';
+  if (homeNorm && norm.toLowerCase() === homeNorm.toLowerCase()) return true;
+
+  // Block C:\ti, D:\ti, /Applications/ti, ~/ti, or direct C2000Ware / controlSUITE SDK root
+  if (/^(?:[A-Za-z]:|\/Applications|\/opt)\/ti$/i.test(norm)) return true;
+  if (homeNorm && norm.toLowerCase() === `${homeNorm.toLowerCase()}/ti`) return true;
+
+  const parts = norm.split('/').filter(Boolean);
+  const leaf = (parts[parts.length - 1] || '').toLowerCase();
+  if (
+    /^(?:c2000ware|controlsuite|motorcontrol[-_]?sdk|digitalpower[-_]?sdk|powersuite|simplelink[-_]|tivaware|mspware)/i.test(
+      leaf
+    )
+  ) {
+    return true;
+  }
+
+  // Inside user home: allow normal workspace subfolders while blocking ~/Downloads, ~/ti, ~/AppData, ~/Library, ~/.ssh, etc.
+  if (homeNorm && norm.toLowerCase().startsWith(`${homeNorm.toLowerCase()}/`)) {
+    const relHome = norm.slice(homeNorm.length + 1);
+    const topHomeSeg = relHome.split('/')[0] || '';
+    if (BLOCKED_HOME_CHILD_LOWER.has(topHomeSeg.toLowerCase())) {
+      return true;
+    }
+    return false;
+  }
+
+  const firstAfterRoot = /^[A-Za-z]:$/i.test(parts[0] || '') ? parts[1] || '' : parts[0] || '';
+  if (firstAfterRoot && BLOCKED_ROOT_SEGMENTS_LOWER.has(firstAfterRoot.toLowerCase())) {
+    if (
+      firstAfterRoot.toLowerCase() !== 'users' &&
+      firstAfterRoot.toLowerCase() !== 'home' &&
+      !(firstAfterRoot.toLowerCase() === 'var' && (parts[1] || '').toLowerCase() === 'folders')
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
 export function expandSyncLocalPath(rawLocalPath, home = homedir()) {
   const str = String(rawLocalPath ?? '').trim();
   if (!str) return '';
@@ -257,11 +334,38 @@ export function expandSyncLocalPath(rawLocalPath, home = homedir()) {
     return '';
   }
   const resolved = resolve(expanded);
-  // Refuse root directory or home directory root itself to prevent accidental broad overwrites
-  if (resolved === '/' || /^[A-Za-z]:[\\/]?$/.test(resolved) || resolved === resolve(home)) {
+  // Refuse root directory, home root, OS/Downloads dirs, or TI official SDK installation roots
+  if (
+    resolved === '/' ||
+    /^[A-Za-z]:[\\/]?$/.test(resolved) ||
+    resolved === resolve(home) ||
+    isBlockedWorkspaceRootPath(resolved, home)
+  ) {
     return '';
   }
   return resolved;
+}
+
+/**
+ * 解析分号或换行分隔的一个或多个授权工作根目录（自动剔除空项、重复路径与高危/TI 官方库根路径）。
+ */
+export function expandWorkspaceLocalRoots(rawLocalRoot, home = homedir()) {
+  const rawParts = String(rawLocalRoot ?? '')
+    .split(/[;\r\n]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const seen = new Set();
+  const out = [];
+  for (const part of rawParts) {
+    const abs = expandSyncLocalPath(part, home);
+    if (!abs) continue;
+    const key = process.platform === 'win32' ? abs.toLowerCase() : abs;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(abs);
+    if (out.length >= 12) break;
+  }
+  return out;
 }
 
 export function normalizeSyncMappingRule(raw, idx = 0) {

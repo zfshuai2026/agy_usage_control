@@ -14,6 +14,7 @@ import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   expandSyncLocalPath,
+  expandWorkspaceLocalRoots,
   readGitSyncRuntimeStatus,
   readSyncConfig,
   writeGitSyncRuntimeStatus,
@@ -143,8 +144,8 @@ export function createGitSyncScheduler({
         if (abs) watchTargets.push({ abs, ignoreBuildDirs: [] });
       }
       if (cfg.workspaceBackup?.enabled) {
-        const wsAbs = expandSyncLocalPath(cfg.workspaceBackup.localRoot, homeDir);
-        if (wsAbs) {
+        const wsRoots = expandWorkspaceLocalRoots(cfg.workspaceBackup.localRoot, homeDir);
+        for (const wsAbs of wsRoots) {
           watchTargets.push({
             abs: wsAbs,
             ignoreBuildDirs: cfg.workspaceBackup.ignoreBuildDirs || ['Debug', 'Release'],
