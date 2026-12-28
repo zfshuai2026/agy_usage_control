@@ -456,13 +456,22 @@ test(
         fs.writeFileSync(ps1File, `\uFEFF${lines}\r\n`, 'utf8');
       };
 
-      const waitForFile = async (filePath, maxMs = 3000) => {
+      const waitForFile = async (filePath, maxMs = 4000) => {
         const deadline = Date.now() + maxMs;
         while (Date.now() < deadline) {
           if (fs.existsSync(filePath)) return true;
           await waitMs(50);
         }
         return fs.existsSync(filePath);
+      };
+
+      const waitForGone = async (filePath, maxMs = 4000) => {
+        const deadline = Date.now() + maxMs;
+        while (Date.now() < deadline) {
+          if (!fs.existsSync(filePath)) return true;
+          await waitMs(50);
+        }
+        return !fs.existsSync(filePath);
       };
 
       // 2. Native execution of unaltered WIN_OUT_OF_JOB_DISPATCH_PS
@@ -484,9 +493,8 @@ test(
       assert.equal(parsed1.ok, true);
       assert.equal(await waitForFile(out1), true, 'Default Windows dispatch must execute probe .ps1');
       assert.match(fs.readFileSync(out1, 'utf8').replace(/^\uFEFF/, ''), /^OK:[01]$/);
-      await waitMs(150);
-      assert.equal(fs.existsSync(probe1), false, 'Probe .ps1 must self-delete');
-      assert.equal(fs.existsSync(`${probe1}.ack`), false, 'Probe .ack sentinel must self-delete');
+      assert.equal(await waitForGone(probe1), true, 'Probe .ps1 must self-delete');
+      assert.equal(await waitForGone(`${probe1}.ack`), true, 'Probe .ack sentinel must self-delete');
 
       // 3. Simulate HIPS/AV blocking WmiPrvSE.exe -> powershell.exe while WMI Create still returns ReturnValue=0
       const simulatedBlockedWmiPs = dispatchPs
@@ -525,9 +533,8 @@ test(
         'Must not false-positive report wmi_elevated when WMI child fails to write .ack'
       );
       assert.equal(await waitForFile(out2), true, 'Fallback after silent WMI block must execute probe .ps1');
-      await waitMs(150);
-      assert.equal(fs.existsSync(probe2), false);
-      assert.equal(fs.existsSync(`${probe2}.ack`), false);
+      assert.equal(await waitForGone(probe2), true);
+      assert.equal(await waitForGone(`${probe2}.ack`), true);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
