@@ -1589,8 +1589,8 @@ test('Compiled app.js mounts dual Shadow DOM hosts, tracks /c/<uuid> routes, pro
     const generalSegControls = generalPane.querySelectorAll('.segmented');
     assert.equal(
       generalSegControls.length,
-      3,
-      'General tab has FontScale, Host I18n depth, and GitSync auth segmented controls (Modern UI toggle removed)'
+      4,
+      'General tab has FontScale, Host I18n depth, GitSync enable, and GitSync provider segmented controls (Modern UI toggle removed)'
     );
     const fontScaleBtns = generalSegControls[0].querySelectorAll('.seg-btn');
     const hostI18nDepthBtns = generalSegControls[1].querySelectorAll('.seg-btn');

@@ -13,8 +13,18 @@ import { fetchTelemetry } from '../../store/telemetryActions.js';
 import { CustomSelect } from '../ui/CustomSelect.js';
 import { InlineFeedback } from '../ui/InlineFeedback.js';
 import { Panel } from '../ui/Panel.js';
+import { SegmentedControl } from '../ui/SegmentedControl.js';
 import { ToggleSwitch } from '../ui/ToggleSwitch.js';
 import { SettingRow } from './SettingRow.js';
+
+const DEFAULT_GITHUB_BACKUP_URL = 'https://github.com/zfshuai2026/teamdata_backup.git';
+
+function getProviderOptions() {
+  return [
+    { value: 'github', label: t('gitsync.providerGithub') },
+    { value: 'gitlab', label: t('gitsync.providerGitlab') },
+  ];
+}
 
 function getAuthModeOptions() {
   return [
@@ -37,8 +47,13 @@ export const GitSyncCard = defineComponent({
     let disposed = false;
     let loaded = false;
     let busy = false;
-    let hasSavedToken = false;
+    let hasSavedGithubToken = false;
+    let hasSavedGitlabToken = false;
     let draftEnabled = false;
+    let draftProvider = 'github';
+    let draftGithubRepoUrl = DEFAULT_GITHUB_BACKUP_URL;
+    let draftGitlabRepoUrl = '';
+    let draftTlsVerify = true;
     let draftAuthMode = 'token';
     let draftMatchMode = 'all-projects';
     let draftIgnoreBuildDirs = ['Debug', 'Release'];
@@ -99,6 +114,92 @@ export const GitSyncCard = defineComponent({
         enableToggle.setProps({ modelValue: draftEnabled });
       },
     });
+
+    const providerLabelEl = h('span', {
+      className: 'form-label',
+      text: t('gitsync.providerLabel'),
+    });
+    const providerSwitch = SegmentedControl({
+      ariaLabel: t('gitsync.providerLabel'),
+      modelValue: 'github',
+      options: getProviderOptions(),
+      onUpdateModelValue: (nextProv) => {
+        if (draftProvider === 'github') {
+          draftGithubRepoUrl = String(repoInput.value || '').trim() || DEFAULT_GITHUB_BACKUP_URL;
+        } else {
+          draftGitlabRepoUrl = String(gitlabRepoInput.value || '').trim();
+        }
+        draftProvider = nextProv === 'gitlab' ? 'gitlab' : 'github';
+        providerSwitch.setValue(draftProvider);
+        syncProviderVisibility();
+      },
+    });
+
+    const gitlabRepoLabelEl = h('span', {
+      className: 'form-label',
+      text: t('gitsync.gitlabRepoLabel'),
+    });
+    const gitlabRepoInput = h('input', {
+      type: 'text',
+      className: 'family-text-input',
+      value: '',
+      placeholder: t('gitsync.gitlabRepoPlaceholder'),
+      spellcheck: false,
+      autocomplete: 'off',
+      onInput: (e) => {
+        draftGitlabRepoUrl = String(e?.target?.value || '').trim();
+      },
+    });
+
+    const gitlabTokenLabelEl = h('span', {
+      className: 'form-label',
+      text: t('gitsync.gitlabTokenLabel'),
+    });
+    const gitlabTokenInput = h('input', {
+      type: 'password',
+      className: 'family-text-input',
+      placeholder: t('gitsync.gitlabTokenEmptyHint'),
+      autocomplete: 'off',
+      spellcheck: false,
+    });
+
+    const gitlabSelfSignedLabelEl = h('span', {
+      className: 'form-label',
+      text: t('gitsync.gitlabSelfSignedLabel'),
+    });
+    const gitlabSelfSignedBtnText = h('span', { text: t('gitsync.gitlabSelfSignedOff') });
+    const gitlabSelfSignedBtn = h(
+      'button',
+      {
+        type: 'button',
+        className: 'btn-secondary',
+        onClick: () => {
+          draftTlsVerify = !draftTlsVerify;
+          syncSelfSignedButton();
+        },
+      },
+      [createSvgIcon('lock', { size: 11 }), gitlabSelfSignedBtnText]
+    );
+
+    const gitlabSectionEl = h('div', { className: 'gitsync-gitlab-section', hidden: true }, [
+      SettingRow({
+        label: gitlabRepoLabelEl,
+        control: gitlabRepoInput,
+        inline: true,
+        wrapNarrow: true,
+      }).el,
+      SettingRow({
+        label: gitlabTokenLabelEl,
+        control: gitlabTokenInput,
+        inline: true,
+        wrapNarrow: true,
+      }).el,
+      SettingRow({
+        label: gitlabSelfSignedLabelEl,
+        control: gitlabSelfSignedBtn,
+        inline: true,
+      }).el,
+    ]);
 
     const workspaceRootLabelEl = h('span', {
       className: 'form-label',
@@ -250,7 +351,6 @@ export const GitSyncCard = defineComponent({
         tokenRow.el,
         h('div', { className: 'family-toolbar-row' }, [mappingsTitleEl, addRuleBtn]),
         mappingsListEl,
-        h('div', { className: 'cloud-actions-row' }, [testBtn]),
       ]
     );
     const advancedBtn = h(
@@ -270,6 +370,8 @@ export const GitSyncCard = defineComponent({
       [createSvgIcon('sliders', { size: 12 }), advancedBtnText]
     );
 
+    const githubRepoRowEl = advancedDrawer.children[0];
+
     const cardPanel = Panel({
       title: [createSvgIcon('git-branch', { size: 13 }), titleText, stateBadge],
       actions: msgNode,
@@ -282,23 +384,54 @@ export const GitSyncCard = defineComponent({
           inline: true,
         }).el,
         SettingRow({
+          label: providerLabelEl,
+          control: providerSwitch.el,
+          inline: true,
+          wrapNarrow: true,
+        }).el,
+        gitlabSectionEl,
+        SettingRow({
           label: workspaceRootLabelEl,
           control: workspaceRootInput,
           inline: true,
           wrapNarrow: true,
         }).el,
-        h('div', { className: 'cloud-actions-row' }, [saveBtn, syncNowBtn, advancedBtn]),
+        h('div', { className: 'cloud-actions-row' }, [saveBtn, testBtn, syncNowBtn, advancedBtn]),
         advancedDrawer,
       ],
     });
 
+    function syncSelfSignedButton() {
+      patchText(
+        gitlabSelfSignedBtnText,
+        draftTlsVerify ? t('gitsync.gitlabSelfSignedOff') : t('gitsync.gitlabSelfSignedOn')
+      );
+      patchClasses(gitlabSelfSignedBtn, {
+        'btn-primary': !draftTlsVerify,
+        'btn-secondary': draftTlsVerify,
+      });
+    }
+
     function syncTokenRowVisibility() {
-      patchAttr(tokenRow.el, 'hidden', draftAuthMode !== 'token');
+      patchAttr(tokenRow.el, 'hidden', draftAuthMode !== 'token' || draftProvider === 'gitlab');
       patchAttr(
         tokenInput,
         'placeholder',
-        hasSavedToken ? t('gitsync.tokenSavedHint') : t('gitsync.tokenEmptyHint')
+        hasSavedGithubToken ? t('gitsync.tokenSavedHint') : t('gitsync.tokenEmptyHint')
       );
+      patchAttr(
+        gitlabTokenInput,
+        'placeholder',
+        hasSavedGitlabToken ? t('gitsync.gitlabTokenSavedHint') : t('gitsync.gitlabTokenEmptyHint')
+      );
+    }
+
+    function syncProviderVisibility() {
+      const isGitlab = draftProvider === 'gitlab';
+      patchAttr(gitlabSectionEl, 'hidden', !isGitlab);
+      patchAttr(githubRepoRowEl, 'hidden', isGitlab);
+      syncSelfSignedButton();
+      syncTokenRowVisibility();
     }
 
     function clearMappingRowDestroyers() {
@@ -397,13 +530,25 @@ export const GitSyncCard = defineComponent({
       });
     }
 
+    function collectActiveTypedToken() {
+      if (draftProvider === 'gitlab') {
+        return String(gitlabTokenInput.value || '').trim();
+      }
+      return String(tokenInput.value || '').trim();
+    }
+
     function collectDraftConfig() {
       const wsRoot = String(workspaceRootInput.value || '').trim() || '~/TeamProjects';
+      const ghUrl = String(repoInput.value || '').trim() || DEFAULT_GITHUB_BACKUP_URL;
+      const glUrl = String(gitlabRepoInput.value || '').trim();
+      const activeUrl = draftProvider === 'gitlab' ? glUrl : ghUrl;
       return {
         enabled: draftEnabled,
-        repoUrl:
-          String(repoInput.value || '').trim() ||
-          'https://github.com/zfshuai2026/teamdata_backup.git',
+        provider: draftProvider,
+        repoUrl: activeUrl,
+        githubRepoUrl: ghUrl,
+        gitlabRepoUrl: glUrl,
+        tlsVerify: draftProvider === 'gitlab' ? draftTlsVerify : true,
         branch: String(branchInput.value || 'main').trim() || 'main',
         authMode: draftAuthMode,
         proxyMode: 'follow_plugin',
@@ -421,8 +566,11 @@ export const GitSyncCard = defineComponent({
     function renderConfig(cfg) {
       if (!cfg) return;
       draftEnabled = Boolean(cfg.enabled);
+      draftProvider = cfg.provider === 'gitlab' ? 'gitlab' : 'github';
       draftAuthMode = cfg.authMode || 'token';
-      hasSavedToken = Boolean(cfg.hasToken);
+      draftTlsVerify = cfg.tlsVerify === undefined ? true : Boolean(cfg.tlsVerify);
+      hasSavedGithubToken = Boolean(cfg.hasGithubToken ?? (draftProvider === 'github' && cfg.hasToken));
+      hasSavedGitlabToken = Boolean(cfg.hasGitlabToken ?? (draftProvider === 'gitlab' && cfg.hasToken));
       if (cfg.effectiveOwnerPrefix) {
         currentOwnerPrefix = String(cfg.effectiveOwnerPrefix);
       }
@@ -432,14 +580,26 @@ export const GitSyncCard = defineComponent({
       draftIgnoreBuildDirs = Array.isArray(ws?.ignoreBuildDirs) && ws.ignoreBuildDirs.length > 0
         ? [...ws.ignoreBuildDirs]
         : ['Debug', 'Release'];
-      repoInput.value = cfg.repoUrl || 'https://github.com/zfshuai2026/teamdata_backup.git';
+      draftGithubRepoUrl =
+        cfg.githubRepoUrl ||
+        (draftProvider === 'github' && cfg.repoUrl ? cfg.repoUrl : DEFAULT_GITHUB_BACKUP_URL);
+      draftGitlabRepoUrl =
+        cfg.gitlabRepoUrl || (draftProvider === 'gitlab' && cfg.repoUrl ? cfg.repoUrl : '');
+      repoInput.value = draftGithubRepoUrl;
+      gitlabRepoInput.value = draftGitlabRepoUrl;
       branchInput.value = cfg.branch || 'main';
       pollInput.value = String(cfg.pollIntervalSec || 300);
       tokenInput.value = '';
+      gitlabTokenInput.value = '';
       patchText(enableDescEl, t('gitsync.enableDesc', { prefix: currentOwnerPrefix }));
       enableToggle.setProps({ modelValue: draftEnabled, ariaLabel: t('gitsync.enableLabel') });
+      providerSwitch.setProps({
+        ariaLabel: t('gitsync.providerLabel'),
+        modelValue: draftProvider,
+        options: getProviderOptions(),
+      });
       authSelect.setProps({ modelValue: draftAuthMode, options: getAuthModeOptions() });
-      syncTokenRowVisibility();
+      syncProviderVisibility();
       draftMappings = Array.isArray(cfg.mappings) ? cfg.mappings.map((m) => ({ ...m })) : [];
       rebuildMappingRows();
     }
@@ -497,7 +657,7 @@ export const GitSyncCard = defineComponent({
       patchAttr(saveBtn, 'disabled', true);
       feedback.show(t('settings.saving'), 0);
       try {
-        const typedToken = String(tokenInput.value || '').trim();
+        const typedToken = collectActiveTypedToken();
         const res = await postGitSyncAction({
           action: 'save_config',
           config: collectDraftConfig(),
@@ -527,7 +687,7 @@ export const GitSyncCard = defineComponent({
       patchAttr(testBtn, 'disabled', true);
       feedback.show(t('settings.gen.checkingMsg'), 0);
       try {
-        const typedToken = String(tokenInput.value || '').trim();
+        const typedToken = collectActiveTypedToken();
         const res = await postGitSyncAction({
           action: 'test_connection',
           config: collectDraftConfig(),
@@ -554,7 +714,7 @@ export const GitSyncCard = defineComponent({
       patchAttr(syncNowBtn, 'disabled', true);
       feedback.show(t('settings.gen.syncingMsg'), 0);
       try {
-        const typedToken = String(tokenInput.value || '').trim();
+        const typedToken = collectActiveTypedToken();
         await postGitSyncAction({
           action: 'save_config',
           config: collectDraftConfig(),
@@ -582,6 +742,11 @@ export const GitSyncCard = defineComponent({
       patchText(ackConflictBtnText, t('gitsync.ackConflictBtn'));
       patchText(enableLabelEl, t('gitsync.enableLabel'));
       patchText(enableDescEl, t('gitsync.enableDesc', { prefix: currentOwnerPrefix }));
+      patchText(providerLabelEl, t('gitsync.providerLabel'));
+      patchText(gitlabRepoLabelEl, t('gitsync.gitlabRepoLabel'));
+      patchAttr(gitlabRepoInput, 'placeholder', t('gitsync.gitlabRepoPlaceholder'));
+      patchText(gitlabTokenLabelEl, t('gitsync.gitlabTokenLabel'));
+      patchText(gitlabSelfSignedLabelEl, t('gitsync.gitlabSelfSignedLabel'));
       patchText(workspaceRootLabelEl, t('gitsync.workspaceRootLabel'));
       patchAttr(workspaceRootInput, 'placeholder', t('gitsync.workspaceRootPlaceholder'));
       patchText(
@@ -598,8 +763,13 @@ export const GitSyncCard = defineComponent({
       patchText(saveBtnText, t('gitsync.saveBtn'));
       patchText(testBtnText, t('gitsync.testBtn'));
       patchText(syncNowBtnText, t('gitsync.syncNowBtn'));
+      providerSwitch.setProps({
+        ariaLabel: t('gitsync.providerLabel'),
+        modelValue: draftProvider,
+        options: getProviderOptions(),
+      });
       authSelect.setProps({ modelValue: draftAuthMode, options: getAuthModeOptions() });
-      syncTokenRowVisibility();
+      syncProviderVisibility();
       if (latestStatus) renderStatus(latestStatus);
       else patchText(stateBadge, t('gitsync.statusDisabled'));
     }
@@ -608,6 +778,7 @@ export const GitSyncCard = defineComponent({
       disposed = true;
       clearMappingRowDestroyers();
       enableToggle.destroy();
+      providerSwitch.destroy();
       authSelect.destroy();
     });
 

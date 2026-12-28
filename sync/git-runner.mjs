@@ -45,11 +45,46 @@ function resolveHttpOriginPrefix(repoUrl) {
   return 'https://github.com/';
 }
 
+function extractRepoHostname(repoUrl) {
+  const clean = String(repoUrl || '').trim();
+  if (!clean) return '';
+  const sshMatch = clean.match(/^git@([^:]+):/i);
+  if (sshMatch) return sshMatch[1].toLowerCase();
+  try {
+    const parsed = new URL(clean);
+    return String(parsed.hostname || '')
+      .replace(/^\[|\]$/g, '')
+      .toLowerCase();
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * 识别是否为本机回环或局域网 / 内网自建 GitLab 主机（自动绕过外网 HTTP 代理直连）。
+ */
+export function isPrivateOrLocalGitHost(repoUrl) {
+  const host = extractRepoHostname(repoUrl);
+  if (!host) return false;
+  if (host === 'localhost' || host === '::1') return true;
+  if (/^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host)) return true;
+  if (/^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host)) return true;
+  if (/^192\.168\.\d{1,3}\.\d{1,3}$/.test(host)) return true;
+  if (/^169\.254\.\d{1,3}\.\d{1,3}$/.test(host)) return true;
+  const m172 = host.match(/^172\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/);
+  if (m172 && Number(m172[1]) >= 16 && Number(m172[1]) <= 31) return true;
+  if (!host.includes('.')) return true;
+  if (/\.(?:local|lan|internal|intranet|corp|home)$/i.test(host)) return true;
+  return false;
+}
+
 export function buildGitAuthAndProxyArgs({
   repoUrl = '',
+  provider = 'github',
   authMode = 'token',
   token = '',
   proxyUrl = '',
+  tlsVerify = true,
 } = {}) {
   const prefixArgs = ['-c', 'core.quotepath=false'];
   const secretsToScrub = [];
@@ -57,7 +92,20 @@ export function buildGitAuthAndProxyArgs({
   const isHttpRepo = /^https?:\/\//i.test(String(repoUrl || '').trim());
   const originPrefix = resolveHttpOriginPrefix(repoUrl);
   const originNoSlash = originPrefix.replace(/\/+$/, '');
-  if (cleanProxy) {
+  const bypassLanProxy = isHttpRepo && isPrivateOrLocalGitHost(repoUrl);
+
+  if (bypassLanProxy) {
+    prefixArgs.push(
+      '-c',
+      'http.proxy=',
+      '-c',
+      'https.proxy=',
+      '-c',
+      `http.${originNoSlash}.proxy=`,
+      '-c',
+      `http.${originPrefix}.proxy=`
+    );
+  } else if (cleanProxy) {
     prefixArgs.push(
       '-c',
       `http.proxy=${cleanProxy}`,
@@ -70,13 +118,28 @@ export function buildGitAuthAndProxyArgs({
     );
   }
 
+  if (isHttpRepo && tlsVerify === false) {
+    prefixArgs.push(
+      '-c',
+      `http.${originNoSlash}.sslVerify=false`,
+      '-c',
+      `http.${originPrefix}.sslVerify=false`
+    );
+  }
+
   if (isHttpRepo) {
     if (authMode === 'token' && token) {
       const cleanTok = String(token).trim();
-      const b64 = Buffer.from(`x-access-token:${cleanTok}`, 'utf8').toString('base64');
+      const host = extractRepoHostname(repoUrl);
+      const useGitlabOauth2User =
+        provider === 'gitlab' ||
+        cleanTok.startsWith('glpat-') ||
+        (Boolean(host) && !/github\.com$/i.test(host));
+      const basicUser = useGitlabOauth2User ? 'oauth2' : 'x-access-token';
+      const b64 = Buffer.from(`${basicUser}:${cleanTok}`, 'utf8').toString('base64');
       prefixArgs.push(
         '-c',
-        `http.${originPrefix}.extraheader=AUTHORIZATION: basic ${b64}`
+        `http.${originPrefix}.extraheader=Authorization: Basic ${b64}`
       );
       secretsToScrub.push(cleanTok, b64);
     } else if (authMode === 'gh') {
@@ -84,7 +147,7 @@ export function buildGitAuthAndProxyArgs({
     }
   }
 
-  return { prefixArgs, secretsToScrub };
+  return { prefixArgs, secretsToScrub, bypassLanProxy };
 }
 
 /**
@@ -108,19 +171,23 @@ export function runGitCommand(
     cwd = undefined,
     timeoutMs = 15_000,
     repoUrl = '',
+    provider = 'github',
     authMode = 'token',
     token = '',
     proxyUrl = '',
+    tlsVerify = true,
     env = process.env,
     gitBinary = 'git',
   } = {}
 ) {
   const safeTimeout = Math.max(1000, Math.min(60_000, Number(timeoutMs) || 15_000));
-  const { prefixArgs, secretsToScrub } = buildGitAuthAndProxyArgs({
+  const { prefixArgs, secretsToScrub, bypassLanProxy } = buildGitAuthAndProxyArgs({
     repoUrl,
+    provider,
     authMode,
     token,
     proxyUrl,
+    tlsVerify,
   });
   const fullArgs = [...prefixArgs, ...gitArgs];
 
@@ -136,7 +203,14 @@ export function runGitCommand(
       'ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=accept-new',
   };
   const cleanProxy = String(proxyUrl || '').trim();
-  if (cleanProxy) {
+  if (bypassLanProxy) {
+    delete childEnv.HTTP_PROXY;
+    delete childEnv.HTTPS_PROXY;
+    delete childEnv.ALL_PROXY;
+    delete childEnv.http_proxy;
+    delete childEnv.https_proxy;
+    delete childEnv.all_proxy;
+  } else if (cleanProxy) {
     childEnv.HTTP_PROXY = cleanProxy;
     childEnv.HTTPS_PROXY = cleanProxy;
     childEnv.ALL_PROXY = cleanProxy;

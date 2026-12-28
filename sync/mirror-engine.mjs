@@ -35,7 +35,7 @@ import {
   sanitizeArchiveSegment,
   writeGitSyncRuntimeStatus,
 } from './config-store.mjs';
-import { runGitCommand } from './git-runner.mjs';
+import { isPrivateOrLocalGitHost, runGitCommand } from './git-runner.mjs';
 
 export const DEFAULT_MAX_SYNC_SINGLE_FILE_BYTES = 95 * 1024 * 1024; // 95 MB (guards against GitHub GH001 100MB limit)
 
@@ -492,10 +492,12 @@ function parseLsRemoteHeadSha(stdout, branch) {
  */
 export async function testRemoteRepository({
   repoUrl,
+  provider = 'github',
   branch = 'main',
   authMode = 'token',
   token = '',
   proxyUrl = '',
+  tlsVerify = true,
   timeoutMs = 15_000,
   gitBinary = 'git',
 } = {}) {
@@ -507,9 +509,11 @@ export async function testRemoteRepository({
     {
       timeoutMs,
       repoUrl,
+      provider,
       authMode,
       token,
       proxyUrl,
+      tlsVerify,
       gitBinary,
     }
   );
@@ -692,12 +696,17 @@ export async function syncRepositoryOnce({
   const token =
     config.authMode === 'token'
       ? readSyncSecretToken(dataDir, {
+          provider: config.provider || 'github',
           home: homeDir,
           allowSharedFallback: Boolean(homeDir),
         })
       : '';
   let proxyUrl = '';
-  if (config.proxyMode === 'follow_plugin' && typeof resolveProxyUrlFn === 'function') {
+  if (
+    config.proxyMode === 'follow_plugin' &&
+    typeof resolveProxyUrlFn === 'function' &&
+    !isPrivateOrLocalGitHost(config.repoUrl)
+  ) {
     try {
       let targetHost = 'github.com';
       try {
@@ -712,19 +721,23 @@ export async function syncRepositoryOnce({
   const gitOpts = {
     timeoutMs: config.gitTimeoutMs,
     repoUrl: config.repoUrl,
+    provider: config.provider || 'github',
     authMode: config.authMode,
     token,
     proxyUrl,
+    tlsVerify: config.tlsVerify !== false,
     gitBinary,
   };
 
   // 1. 轻量 ls-remote 检测远端分支 SHA
   const probe = await testRemoteRepository({
     repoUrl: config.repoUrl,
+    provider: config.provider || 'github',
     branch: config.branch,
     authMode: config.authMode,
     token,
     proxyUrl,
+    tlsVerify: config.tlsVerify !== false,
     timeoutMs: config.gitTimeoutMs,
     gitBinary,
   });
@@ -823,7 +836,9 @@ export async function syncRepositoryOnce({
     if (activeConflictsMap.has(rule.id)) continue;
 
     const mirrorSubdir = join(mirrorDir, rule.repoSubdir);
-    const hasSyncedBefore = Boolean(nextRules[rule.id]?.lastSha);
+    const sameRemoteAsPrev =
+      !prevStatus.lastRepoUrl || prevStatus.lastRepoUrl === config.repoUrl;
+    const hasSyncedBefore = Boolean(nextRules[rule.id]?.lastSha && sameRemoteAsPrev);
     if (existsSync(rule.absLocalPath)) {
       // 首次初始化时采用非破坏合并拷贝（不删除远端已有文件），常规稳态同步时完整镜像增删改（始终忽略并保护 Debug/Release）
       syncDirectoryTree(rule.absLocalPath, mirrorSubdir, {
@@ -1061,6 +1076,7 @@ export async function syncRepositoryOnce({
     lastPollAtMs: nowMs,
     lastSyncAtMs: nowMs,
     lastRemoteSha: mirrorHeadSha || remoteSha,
+    lastRepoUrl: config.repoUrl,
     backoffUntilMs: 0,
     lastError: '',
     rules: nextRules,

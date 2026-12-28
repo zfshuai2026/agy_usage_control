@@ -229,13 +229,23 @@ export async function executeGitSyncPostAction(data = {}, opts = {}) {
       }
     }
     const savedCfg = mods.configStore.writeSyncConfig(dataDir, mergedInput);
+    const targetTokOpts = { ...shareTokOpts, provider: savedCfg.provider || 'github' };
     if (typeof data?.token === 'string') {
       const trimmedTok = data.token.trim();
       if (trimmedTok || data?.clearToken === true) {
-        mods.configStore.writeSyncSecretToken(dataDir, trimmedTok, shareTokOpts);
+        mods.configStore.writeSyncSecretToken(dataDir, trimmedTok, targetTokOpts);
       }
     } else if (data?.clearToken === true) {
-      mods.configStore.writeSyncSecretToken(dataDir, '', shareTokOpts);
+      mods.configStore.writeSyncSecretToken(dataDir, '', targetTokOpts);
+    }
+    if (typeof data?.gitlabToken === 'string') {
+      const trimmedGl = data.gitlabToken.trim();
+      if (trimmedGl || data?.clearGitlabToken === true) {
+        mods.configStore.writeSyncSecretToken(dataDir, trimmedGl, {
+          ...shareTokOpts,
+          provider: 'gitlab',
+        });
+      }
     }
     const curStatus = mods.configStore.readGitSyncRuntimeStatus(dataDir);
     const updatedStatus = mods.configStore.writeGitSyncRuntimeStatus(dataDir, {
@@ -274,7 +284,11 @@ export async function executeGitSyncPostAction(data = {}, opts = {}) {
     const draftTok = typeof data?.token === 'string' && data.token.trim() ? data.token.trim() : '';
     const token =
       merged.authMode === 'token'
-        ? draftTok || mods.configStore.readSyncSecretToken(dataDir, shareTokOpts)
+        ? draftTok ||
+          mods.configStore.readSyncSecretToken(dataDir, {
+            ...shareTokOpts,
+            provider: merged.provider || 'github',
+          })
         : '';
     let proxyUrl = '';
     if (merged.proxyMode === 'follow_plugin') {
@@ -290,10 +304,12 @@ export async function executeGitSyncPostAction(data = {}, opts = {}) {
     }
     const probe = await mods.engine.testRemoteRepository({
       repoUrl: merged.repoUrl,
+      provider: merged.provider || 'github',
       branch: merged.branch,
       authMode: merged.authMode,
       token,
       proxyUrl,
+      tlsVerify: merged.tlsVerify !== false,
       timeoutMs: merged.gitTimeoutMs,
     });
     return gitSyncJsonResponse(probe.ok ? 200 : 502, {

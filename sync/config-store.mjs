@@ -11,6 +11,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, wri
 import { homedir, hostname } from 'node:os';
 import { dirname, isAbsolute, join, posix, resolve } from 'node:path';
 
+export const SYNC_PROVIDERS = Object.freeze(['github', 'gitlab']);
 export const SYNC_AUTH_MODES = Object.freeze(['token', 'gh', 'ssh']);
 export const SYNC_PROXY_MODES = Object.freeze(['follow_plugin', 'direct']);
 export const SYNC_MAPPING_MODES = Object.freeze(['pull-only', 'bi-directional']);
@@ -120,11 +121,31 @@ export function normalizeWorkspaceBackupConfig(raw) {
   };
 }
 
+export function inferSyncProviderFromRepoUrl(rawUrl) {
+  const clean = String(rawUrl || '').trim();
+  if (!clean) return 'github';
+  const sshMatch = clean.match(/^git@([^:]+):/i);
+  if (sshMatch) {
+    return /github\.com$/i.test(sshMatch[1]) ? 'github' : 'gitlab';
+  }
+  try {
+    const parsed = new URL(clean);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return /github\.com$/i.test(parsed.hostname) ? 'github' : 'gitlab';
+    }
+  } catch {}
+  return 'github';
+}
+
 export function createDefaultSyncConfig() {
   return {
     version: 1,
     enabled: false,
+    provider: 'github',
     repoUrl: DEFAULT_SYNC_REPO_URL,
+    githubRepoUrl: DEFAULT_SYNC_REPO_URL,
+    gitlabRepoUrl: '',
+    tlsVerify: true,
     branch: 'main',
     authMode: 'token',
     proxyMode: 'follow_plugin',
@@ -415,10 +436,31 @@ export function normalizeSyncConfig(raw) {
   const workspaceBackup = hasExplicitLegacyMappingsOnly
     ? { ...normalizeWorkspaceBackupConfig(null), enabled: false }
     : normalizeWorkspaceBackupConfig(raw.workspaceBackup);
+  const rawRepoNorm = normalizeSyncRepoUrl(raw.repoUrl);
+  const provider = SYNC_PROVIDERS.includes(raw.provider)
+    ? raw.provider
+    : inferSyncProviderFromRepoUrl(rawRepoNorm);
+  const githubRepoUrl =
+    normalizeSyncRepoUrl(raw.githubRepoUrl) ||
+    (provider === 'github' && rawRepoNorm ? rawRepoNorm : DEFAULT_SYNC_REPO_URL);
+  const gitlabRepoUrl =
+    normalizeSyncRepoUrl(raw.gitlabRepoUrl) ||
+    (provider === 'gitlab' && rawRepoNorm ? rawRepoNorm : '');
+  const activeRepoUrl =
+    rawRepoNorm !== '' || raw.repoUrl === ''
+      ? rawRepoNorm
+      : provider === 'gitlab'
+        ? gitlabRepoUrl
+        : githubRepoUrl;
+
   return {
     version: 1,
     enabled: Boolean(raw.enabled),
-    repoUrl: normalizeSyncRepoUrl(raw.repoUrl),
+    provider,
+    repoUrl: activeRepoUrl,
+    githubRepoUrl,
+    gitlabRepoUrl,
+    tlsVerify: raw.tlsVerify === undefined ? true : Boolean(raw.tlsVerify),
     branch: normalizeSyncBranch(raw.branch),
     authMode: SYNC_AUTH_MODES.includes(raw.authMode) ? raw.authMode : 'token',
     proxyMode: SYNC_PROXY_MODES.includes(raw.proxyMode) ? raw.proxyMode : 'follow_plugin',
@@ -442,6 +484,10 @@ export function sharedTeamGithubCredentialsPath(home = homedir()) {
   return join(home, '.config', 'agy-family', 'team-github-credentials.json');
 }
 
+export function sharedTeamGitlabCredentialsPath(home = homedir()) {
+  return join(home, '.config', 'agy-family', 'team-gitlab-credentials.json');
+}
+
 export function syncRuntimeStatusFilePath(dataDir) {
   return join(dataDir, 'git-sync-status.json');
 }
@@ -459,15 +505,20 @@ export function writeSyncConfig(dataDir, rawConfig) {
 
 export function readSyncSecretToken(
   dataDir,
-  { home = homedir(), allowSharedFallback = false } = {}
+  { provider = 'github', home = homedir(), allowSharedFallback = false } = {}
 ) {
+  const isGitlab = provider === 'gitlab';
+  const fieldKey = isGitlab ? 'gitlabToken' : 'token';
   if (dataDir) {
     const raw = readJsonFileSafe(syncCredentialsFilePath(dataDir));
-    const tok = typeof raw?.token === 'string' ? raw.token.trim() : '';
+    const tok = typeof raw?.[fieldKey] === 'string' ? raw[fieldKey].trim() : '';
     if (tok) return tok;
   }
   if (allowSharedFallback && home) {
-    const sharedRaw = readJsonFileSafe(sharedTeamGithubCredentialsPath(home));
+    const sharedPath = isGitlab
+      ? sharedTeamGitlabCredentialsPath(home)
+      : sharedTeamGithubCredentialsPath(home);
+    const sharedRaw = readJsonFileSafe(sharedPath);
     const sharedTok = typeof sharedRaw?.token === 'string' ? sharedRaw.token.trim() : '';
     if (sharedTok) return sharedTok;
   }
@@ -477,24 +528,38 @@ export function readSyncSecretToken(
 export function writeSyncSecretToken(
   dataDir,
   rawToken,
-  { home = homedir(), mirrorToShared = false } = {}
+  { provider = 'github', home = homedir(), mirrorToShared = false } = {}
 ) {
+  const isGitlab = provider === 'gitlab';
   const clean = String(rawToken ?? '').trim();
-  const payload = { version: 1, token: clean, updatedAtMs: Date.now() };
   if (dataDir) {
     const credPath = syncCredentialsFilePath(dataDir);
-    if (!clean) {
+    const prev = readJsonFileSafe(credPath) || {};
+    const nextGithubTok = isGitlab ? String(prev.token || '').trim() : clean;
+    const nextGitlabTok = isGitlab ? clean : String(prev.gitlabToken || '').trim();
+    if (!nextGithubTok && !nextGitlabTok) {
       rmSync(credPath, { force: true });
     } else {
-      writeJsonAtomicPrivate(credPath, payload);
+      writeJsonAtomicPrivate(credPath, {
+        version: 1,
+        token: nextGithubTok,
+        ...(nextGitlabTok ? { gitlabToken: nextGitlabTok } : {}),
+        updatedAtMs: Date.now(),
+      });
     }
   }
   if (mirrorToShared && home) {
-    const sharedPath = sharedTeamGithubCredentialsPath(home);
+    const sharedPath = isGitlab
+      ? sharedTeamGitlabCredentialsPath(home)
+      : sharedTeamGithubCredentialsPath(home);
     if (!clean) {
       rmSync(sharedPath, { force: true });
     } else {
-      writeJsonAtomicPrivate(sharedPath, payload);
+      writeJsonAtomicPrivate(sharedPath, {
+        version: 1,
+        token: clean,
+        updatedAtMs: Date.now(),
+      });
     }
   }
   return clean;
@@ -509,7 +574,9 @@ export function maskSecretTokenHint(token) {
 
 export function readPublicSyncConfig(dataDir, opts = {}) {
   const config = readSyncConfig(dataDir);
-  const token = readSyncSecretToken(dataDir, opts);
+  const githubToken = readSyncSecretToken(dataDir, { ...opts, provider: 'github' });
+  const gitlabToken = readSyncSecretToken(dataDir, { ...opts, provider: 'gitlab' });
+  const activeTok = config.provider === 'gitlab' ? gitlabToken : githubToken;
   const effectiveOwnerPrefix = resolveWorkspaceOwnerPrefix({
     configOwnerPrefix: config.workspaceBackup?.ownerPrefix,
     homeDir: opts?.home || homedir(),
@@ -518,8 +585,12 @@ export function readPublicSyncConfig(dataDir, opts = {}) {
   return {
     ...config,
     effectiveOwnerPrefix,
-    hasToken: Boolean(token),
-    tokenHint: maskSecretTokenHint(token),
+    hasToken: Boolean(activeTok),
+    tokenHint: maskSecretTokenHint(activeTok),
+    hasGithubToken: Boolean(githubToken),
+    githubTokenHint: maskSecretTokenHint(githubToken),
+    hasGitlabToken: Boolean(gitlabToken),
+    gitlabTokenHint: maskSecretTokenHint(gitlabToken),
   };
 }
 
@@ -534,6 +605,7 @@ export function readGitSyncRuntimeStatus(dataDir) {
       lastPollAtMs: 0,
       lastSyncAtMs: 0,
       lastRemoteSha: '',
+      lastRepoUrl: '',
       backoffUntilMs: 0,
       lastError: '',
       updatedAtMs: 0,
@@ -549,6 +621,7 @@ export function readGitSyncRuntimeStatus(dataDir) {
     lastPollAtMs: Number(raw.lastPollAtMs || 0),
     lastSyncAtMs: Number(raw.lastSyncAtMs || 0),
     lastRemoteSha: String(raw.lastRemoteSha || ''),
+    lastRepoUrl: String(raw.lastRepoUrl || ''),
     backoffUntilMs: Number(raw.backoffUntilMs || 0),
     lastError: String(raw.lastError || ''),
     updatedAtMs: Number(raw.updatedAtMs || 0),

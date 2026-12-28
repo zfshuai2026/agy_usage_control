@@ -1,7 +1,11 @@
 {
   "version": 1,
   "enabled": false,
+  "provider": "github",
   "repoUrl": "https://github.com/zfshuai2026/teamdata_backup.git",
+  "githubRepoUrl": "https://github.com/zfshuai2026/teamdata_backup.git",
+  "gitlabRepoUrl": "",
+  "tlsVerify": true,
   "branch": "main",
   "authMode": "token",
   "proxyMode": "follow_plugin",

@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -12,10 +13,15 @@ import {
   normalizeSyncRepoUrl,
   readGitSyncRuntimeStatus,
   readPublicSyncConfig,
+  readSyncSecretToken,
   writeSyncConfig,
   writeSyncSecretToken,
 } from '../sync/config-store.mjs';
-import { scrubSecretsFromGitOutput } from '../sync/git-runner.mjs';
+import {
+  buildGitAuthAndProxyArgs,
+  isPrivateOrLocalGitHost,
+  scrubSecretsFromGitOutput,
+} from '../sync/git-runner.mjs';
 import {
   acknowledgeMappingConflict,
   discoverWorkspaceBackupRules,
@@ -550,4 +556,133 @@ test('TI official SDK suites (C2000Ware, controlSUITE, MotorControl_SDK, ccs*, .
     maxFileSizeBytes: 1024,
   });
   assert.equal(existsSync(join(realLlc, 'huge_scope_capture.wfm')), true);
+});
+
+test('GitLab provider isolates glpat token from GitHub token, uses oauth2:<token> HTTP Basic auth, supports self-signed TLS toggle, and bypasses external proxy for LAN GitLab', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-gitsync-gitlab-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const dataDir = join(root, 'data');
+  const homeDir = join(root, 'home');
+
+  // 1. Dual-provider credential isolation: saving GitLab token must NEVER overwrite GitHub plugin-update token
+  writeSyncSecretToken(dataDir, 'ghp_GITHUB_UPDATE_TOKEN_AAA111', {
+    provider: 'github',
+    home: homeDir,
+    mirrorToShared: true,
+  });
+  writeSyncSecretToken(dataDir, 'glpat-GITLAB_BACKUP_TOKEN_BBB222', {
+    provider: 'gitlab',
+    home: homeDir,
+    mirrorToShared: true,
+  });
+
+  assert.equal(
+    readSyncSecretToken(dataDir, { provider: 'github', home: homeDir }),
+    'ghp_GITHUB_UPDATE_TOKEN_AAA111'
+  );
+  assert.equal(
+    readSyncSecretToken(dataDir, { provider: 'gitlab', home: homeDir }),
+    'glpat-GITLAB_BACKUP_TOKEN_BBB222'
+  );
+
+  writeSyncConfig(dataDir, {
+    enabled: true,
+    provider: 'gitlab',
+    repoUrl: 'http://192.168.10.88:8929/pe-team/dsp-backup.git',
+    tlsVerify: false,
+  });
+
+  const pub = readPublicSyncConfig(dataDir, { home: homeDir });
+  assert.equal(pub.provider, 'gitlab');
+  assert.equal(pub.hasGithubToken, true);
+  assert.equal(pub.hasGitlabToken, true);
+  assert.equal(pub.hasToken, true);
+  assert.equal(JSON.stringify(pub).includes('ghp_GITHUB_UPDATE_TOKEN_AAA111'), false);
+  assert.equal(JSON.stringify(pub).includes('glpat-GITLAB_BACKUP_TOKEN_BBB222'), false);
+
+  // 2. LAN host detection, proxy bypass, self-signed TLS flag, and oauth2:<token> vs x-access-token:<token>
+  assert.equal(isPrivateOrLocalGitHost('http://192.168.10.88:8929/pe/backup.git'), true);
+  assert.equal(isPrivateOrLocalGitHost('http://10.0.5.12/pe/backup.git'), true);
+  assert.equal(isPrivateOrLocalGitHost('https://gitlab.pe.local/pe/backup.git'), true);
+  assert.equal(isPrivateOrLocalGitHost('http://gitlab/pe/backup.git'), true);
+  assert.equal(isPrivateOrLocalGitHost('https://github.com/zfshuai2026/teamdata_backup.git'), false);
+  assert.equal(isPrivateOrLocalGitHost('https://gitlab.com/org/cloud-repo.git'), false);
+
+  const glArgs = buildGitAuthAndProxyArgs({
+    repoUrl: 'https://192.168.10.88:8443/pe/backup.git',
+    provider: 'gitlab',
+    authMode: 'token',
+    token: 'glpat-SECRET123',
+    proxyUrl: 'http://127.0.0.1:10808',
+    tlsVerify: false,
+  });
+  assert.equal(glArgs.bypassLanProxy, true);
+  assert.equal(glArgs.prefixArgs.includes('http.proxy='), true);
+  assert.equal(
+    glArgs.prefixArgs.includes('http.https://192.168.10.88:8443/.sslVerify=false'),
+    true
+  );
+  const expectedGlB64 = Buffer.from('oauth2:glpat-SECRET123', 'utf8').toString('base64');
+  assert.equal(
+    glArgs.prefixArgs.includes(
+      `http.https://192.168.10.88:8443/.extraheader=Authorization: Basic ${expectedGlB64}`
+    ),
+    true
+  );
+
+  // 3. End-to-end real `git ls-remote` against a local HTTP GitLab Smart-HTTP mock server with dead proxyUrl
+  const fakeSha = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678';
+  const expectedHeader = `Basic ${Buffer.from('oauth2:glpat-LIVE_LOCAL_777', 'utf8').toString('base64')}`;
+  let receivedAuth = '';
+
+  const pktLine = (str) => {
+    const buf = Buffer.from(str, 'utf8');
+    const lenHex = (buf.length + 4).toString(16).padStart(4, '0');
+    return Buffer.concat([Buffer.from(lenHex, 'ascii'), buf]);
+  };
+
+  const srv = createServer((req, res) => {
+    receivedAuth = String(req.headers.authorization || '');
+    if (receivedAuth !== expectedHeader) {
+      res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="GitLab"' });
+      res.end('HTTP Basic: Access denied\n');
+      return;
+    }
+    if (String(req.url || '').includes('/info/refs?service=git-upload-pack')) {
+      const body = Buffer.concat([
+        pktLine('# service=git-upload-pack\n'),
+        Buffer.from('0000', 'ascii'),
+        pktLine(`${fakeSha} HEAD\0multi_ack thin-pack side-band side-band-64k ofs-delta\n`),
+        pktLine(`${fakeSha} refs/heads/main\n`),
+        Buffer.from('0000', 'ascii'),
+      ]);
+      res.writeHead(200, {
+        'Content-Type': 'application/x-git-upload-pack-advertisement',
+        'Cache-Control': 'no-cache',
+      });
+      res.end(body);
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
+  t.after(() => srv.close());
+  const port = srv.address().port;
+
+  // Note: proxyUrl points to closed port 127.0.0.1:1 — proves LAN GitLab automatically bypasses external proxy!
+  const probeOk = await testRemoteRepository({
+    repoUrl: `http://127.0.0.1:${port}/pe-team/dsp-backup.git`,
+    provider: 'gitlab',
+    branch: 'main',
+    authMode: 'token',
+    token: 'glpat-LIVE_LOCAL_777',
+    proxyUrl: 'http://127.0.0.1:1',
+    timeoutMs: 8000,
+  });
+  assert.equal(probeOk.ok, true, `Expected ls-remote ok, got: ${probeOk.error}`);
+  assert.equal(probeOk.remoteSha, fakeSha);
+  assert.equal(receivedAuth, expectedHeader);
 });
