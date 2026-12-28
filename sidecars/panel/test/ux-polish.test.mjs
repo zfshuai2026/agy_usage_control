@@ -517,7 +517,7 @@ test('UX polish invariants: 608px popover, embedded FX select with auto-refresh,
     'Default settings auto-match Default layout preset'
   );
   assert.equal(
-    genTab.el.querySelectorAll('.settings-inline-info > .settings-action-desc').length,
+    genTab.el.children[0].querySelectorAll('.settings-inline-info > .settings-action-desc').length,
     6,
     'All 6 rows inside Interface & Appearance render descriptive subtitles'
   );

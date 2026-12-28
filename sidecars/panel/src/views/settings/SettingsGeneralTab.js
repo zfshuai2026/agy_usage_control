@@ -1095,7 +1095,11 @@ export const SettingsGeneralTab = defineComponent({
         cloudPanel,
         updateAlertBox,
         hostI18nCard,
-        beginHostI18nVisit: () => hostI18nCard.refs.beginVisit(),
+        gitSyncCard,
+        beginHostI18nVisit: () => {
+          void gitSyncCard.refs.load(false);
+          return hostI18nCard.refs.beginVisit();
+        },
         loadHostI18n: (force = false) => hostI18nCard.refs.load(force),
         renderSettings,
         renderFxStatus,

@@ -31,6 +31,8 @@ function gitExec(cwd, args) {
       'user.email=test@example.invalid',
       '-c',
       'commit.gpgsign=false',
+      '-c',
+      'core.autocrlf=false',
       ...args,
     ],
     { cwd, stdio: 'pipe' }

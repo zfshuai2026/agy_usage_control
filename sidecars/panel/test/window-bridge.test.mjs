@@ -828,6 +828,7 @@ test('Compiled app.js mounts dual Shadow DOM hosts, tracks /c/<uuid> routes, pro
     fetch: async (url, opts = {}) => {
       const urlStr = String(url);
       if (new URL(urlStr).pathname === '/api/host-i18n') return { ok: true, status: 200, json: async () => ({ ok: true, locale: 'off', depth: 'light', packs: [] }) };
+      if (new URL(urlStr).pathname === '/api/git-sync') return { ok: true, status: 200, json: async () => ({ ok: true, config: { enabled: false, mappings: [] }, status: { state: 'disabled', conflicts: [] } }) };
       if (new URL(urlStr).pathname === '/api/sessions/list') return { ok: true, status: 200, json: async () => ({ ok: true, clients: [], sessions: [], counts: { total: 0, byClient: {} }, migrationCatalog: { available: false, clients: [], sessionsByClient: {} } }) };
       fetchedUrls.push(urlStr);
       fetchedHeaders.push(opts.headers || {});
@@ -1588,8 +1589,8 @@ test('Compiled app.js mounts dual Shadow DOM hosts, tracks /c/<uuid> routes, pro
     const generalSegControls = generalPane.querySelectorAll('.segmented');
     assert.equal(
       generalSegControls.length,
-      2,
-      'General tab has FontScale and Host I18n depth segmented controls (Modern UI toggle removed)'
+      3,
+      'General tab has FontScale, Host I18n depth, and GitSync auth segmented controls (Modern UI toggle removed)'
     );
     const fontScaleBtns = generalSegControls[0].querySelectorAll('.seg-btn');
     const hostI18nDepthBtns = generalSegControls[1].querySelectorAll('.seg-btn');
@@ -1604,8 +1605,8 @@ test('Compiled app.js mounts dual Shadow DOM hosts, tracks /c/<uuid> routes, pro
     const generalSelects = generalPane.querySelectorAll('.custom-select');
     assert.equal(
       generalSelects.length,
-      5,
-      'General tab has UI Language, Display Currency, Token Usage Unit, Host I18n Language, and Update Mode selects'
+      6,
+      'General tab has UI Language, Display Currency, Token Usage Unit, Host I18n Language, Update Mode, and GitSync rule mode selects'
     );
     const langSelectEl = generalSelects[0];
     const currencySelectEl = generalSelects[1];
@@ -1677,7 +1678,8 @@ test('Compiled app.js mounts dual Shadow DOM hosts, tracks /c/<uuid> routes, pro
     assert.equal(mockSettings.language, 'en-US');
     assert.match(currencySelectEl.querySelector('.select-label').textContent, /USD Only/i);
     assert.equal(pillTabs[0].querySelector('.pill-tab-label').textContent, 'Live');
-    assert.equal(pillTabs[3].querySelector('.pill-tab-label').textContent, 'Controls');
+    assert.equal(pillTabs[3].querySelector('.pill-tab-label').textContent, 'Team');
+    assert.equal(pillTabs[4].querySelector('.pill-tab-label').textContent, 'Controls');
     assert.equal(subNavBtns[0].textContent, 'General');
     assert.equal(subNavBtns[1].textContent, 'Structure');
     assert.equal(subNavBtns[2].textContent, 'Sessions');
@@ -1686,7 +1688,7 @@ test('Compiled app.js mounts dual Shadow DOM hosts, tracks /c/<uuid> routes, pro
     assert.equal(mockSettings.language, 'ja-JP');
     assert.match(currencySelectEl.querySelector('.select-label').textContent, /JPY/);
     assert.equal(pillTabs[0].querySelector('.pill-tab-label').textContent, 'ライブ');
-    assert.equal(pillTabs[3].querySelector('.pill-tab-label').textContent, '設定');
+    assert.equal(pillTabs[4].querySelector('.pill-tab-label').textContent, '設定');
     assert.equal(subNavBtns[0].textContent, '一般');
     await selectUiLangAuto();
     assert.equal(mockSettings.language, 'auto');
@@ -1694,7 +1696,8 @@ test('Compiled app.js mounts dual Shadow DOM hosts, tracks /c/<uuid> routes, pro
     assert.equal(mockSettings.language, 'zh-CN');
     assert.match(currencySelectEl.querySelector('.select-label').textContent, /CNY/);
     assert.equal(pillTabs[0].querySelector('.pill-tab-label').textContent, '实时监控');
-    assert.equal(pillTabs[3].querySelector('.pill-tab-label').textContent, '控制中心');
+    assert.equal(pillTabs[3].querySelector('.pill-tab-label').textContent, '团队看板');
+    assert.equal(pillTabs[4].querySelector('.pill-tab-label').textContent, '控制中心');
     assert.equal(subNavBtns[0].textContent, '常规');
 
     // Verify 3-tier update mode select (manual default -> off hides topbar/hover prompts -> auto -> manual)
@@ -1900,7 +1903,7 @@ test('Compiled app.js mounts dual Shadow DOM hosts, tracks /c/<uuid> routes, pro
     assert.equal(capSlots[4].hasAttribute('hidden'), true, 'Slot 5 hidden by default (3 slots)');
 
     assert.equal(sec0.querySelectorAll('.editable-slot-wrap').length, 0, 'No bulky EditableSlotList rendered under mount preview');
-    const strCanvasMenuEl = allPanes[3].querySelector('.canvas-slot-menu');
+    const strCanvasMenuEl = settingsRoot.querySelector('.canvas-slot-menu');
     assert.ok(strCanvasMenuEl, 'Shared CanvasSlotMenu mounted inside structure stack');
     const clickCanvasMenuOption = (val) => {
       const opt = Array.from(strCanvasMenuEl.querySelectorAll('.select-option')).find(
@@ -2287,7 +2290,7 @@ test('Compiled app.js mounts dual Shadow DOM hosts, tracks /c/<uuid> routes, pro
       overviewHostEl.children[1].querySelector('.panel-title').children[1].textContent.includes('可用额度'),
       'QuotaPoolsWidget moved above ContextWindowWidget in LiveOverviewView'
     );
-    pillTabs[3].dispatchEvent({ type: 'click', stopPropagation() {} });
+    pillTabs[4].dispatchEvent({ type: 'click', stopPropagation() {} });
     await new Promise((r) => setTimeout(r, 15));
     // Direct horizontal drag on Overview preview metric cells (currently ['tps', 'ttft'] -> ['ttft', 'tps'])
     const ovMatrixEl = overviewPreviewHostEl.children[0];
@@ -2459,7 +2462,7 @@ test('Compiled app.js mounts dual Shadow DOM hosts, tracks /c/<uuid> routes, pro
     );
     const stepHeaderThs = stepTableWhileCustomOn.children[0].children[0].children;
     assert.equal(stepHeaderThs.length, 10, 'StepsDetailView thead dynamically renders 10 columns');
-    pillTabs[3].dispatchEvent({ type: 'click', stopPropagation() {} });
+    pillTabs[4].dispatchEvent({ type: 'click', stopPropagation() {} });
     await new Promise((r) => setTimeout(r, 15));
     sec3.querySelector('.btn-ghost-sm').dispatchEvent({ type: 'click', stopPropagation() {} });
     await new Promise((r) => setTimeout(r, 40));
@@ -2980,7 +2983,7 @@ test('Compiled app.js mounts dual Shadow DOM hosts, tracks /c/<uuid> routes, pro
       true,
       'Speed column monochrome by default after full reset'
     );
-    pillTabs[3].dispatchEvent({ type: 'click', stopPropagation() {} });
+    pillTabs[4].dispatchEvent({ type: 'click', stopPropagation() {} });
     subNavBtns[1].dispatchEvent({ type: 'click', stopPropagation() {} });
     thirdNavBtns[4].dispatchEvent({ type: 'click', stopPropagation() {} });
     await new Promise((r) => setTimeout(r, 15));
@@ -3309,7 +3312,7 @@ test('Compiled app.js mounts dual Shadow DOM hosts, tracks /c/<uuid> routes, pro
     );
 
     // Hide [主]/[子] badge independently via settings switch while keeping step numbers (#4, #35, #20) and turn rail intact
-    pillTabs[3].dispatchEvent({ type: 'click', stopPropagation() {} });
+    pillTabs[4].dispatchEvent({ type: 'click', stopPropagation() {} });
     await new Promise((r) => setTimeout(r, 15));
     subNavBtns[1].dispatchEvent({ type: 'click', stopPropagation() {} });
     await new Promise((r) => setTimeout(r, 15));
@@ -3339,7 +3342,7 @@ test('Compiled app.js mounts dual Shadow DOM hosts, tracks /c/<uuid> routes, pro
     );
 
     // Restore showStepAgentBadge=true and verify [主]/[子] badge + Turn Rail still render in col 0 even when 'step' (步序) column is replaced!
-    pillTabs[3].dispatchEvent({ type: 'click', stopPropagation() {} });
+    pillTabs[4].dispatchEvent({ type: 'click', stopPropagation() {} });
     await new Promise((r) => setTimeout(r, 15));
     sec3SegControls[1].querySelectorAll('.seg-btn')[0].dispatchEvent({ type: 'click', stopPropagation() {} });
     await new Promise((r) => setTimeout(r, 25));
@@ -3372,7 +3375,7 @@ test('Compiled app.js mounts dual Shadow DOM hosts, tracks /c/<uuid> routes, pro
     );
 
     // Reset section 4 back to default columns before subsequent route tests
-    pillTabs[3].dispatchEvent({ type: 'click', stopPropagation() {} });
+    pillTabs[4].dispatchEvent({ type: 'click', stopPropagation() {} });
     await new Promise((r) => setTimeout(r, 15));
     sec3.querySelector('.btn-ghost-sm').dispatchEvent({ type: 'click', stopPropagation() {} });
     await new Promise((r) => setTimeout(r, 260));
@@ -4336,6 +4339,7 @@ test('Composer mount mode (输入框挂载) docks capsule immediately left of Au
     getComputedStyle: () => ({ display: 'flex', flexDirection: 'row', justifyContent: 'flex-start', getPropertyValue: () => '' }),
     fetch: async (url, opts = {}) => {
       if (String(url).includes('/api/host-i18n')) return { ok: true, status: 200, json: async () => ({ ok: true, locale: 'off', depth: 'light', packs: [] }) };
+      if (String(url).includes('/api/git-sync')) return { ok: true, status: 200, json: async () => ({ ok: true, config: { enabled: false, mappings: [] }, status: { state: 'disabled', conflicts: [] } }) };
       assert.ok(String(url).includes('/api/telemetry') || String(url).includes('/api/settings'), 'unexpected composer request: ' + url);
       if (String(url).includes('/api/settings') && String(opts.method || '').toUpperCase() === 'POST') {
         Object.assign(mockSettings, JSON.parse(opts.body || '{}'));
@@ -7622,6 +7626,7 @@ test('Issue #35: topbar capsule and hover HUD lock to main agent by default, tog
     fetch: async (url, opts = {}) => {
       const urlStr = String(url);
       if (new URL(urlStr).pathname === '/api/host-i18n') return { ok: true, status: 200, json: async () => ({ ok: true, locale: 'off', depth: 'light', packs: [] }) };
+      if (new URL(urlStr).pathname === '/api/git-sync') return { ok: true, status: 200, json: async () => ({ ok: true, config: { enabled: false, mappings: [] }, status: { state: 'disabled', conflicts: [] } }) };
       if (urlStr.includes('/styles.css')) {
         return { ok: true, status: 200, text: async () => stylesCss };
       }
@@ -9742,9 +9747,9 @@ test('Compiled app.js hot-reloads in-place inside SafeContentFrame without locat
     assert.equal(win.__AGUsageMonitorSidebarRuntime?.generation, 1);
     assert.equal(root.querySelectorAll('.app-shell').length, 1);
 
-    // Switch user to Control Center -> Other before hot-reload triggers
+    // Switch user to Control Center -> Other before hot-reload triggers (5th tab -> key '5')
     const shell = root.querySelector('.app-shell');
-    shell?.dispatchEvent?.({ type: 'keydown', key: '4', defaultPrevented: false, preventDefault() {} });
+    shell?.dispatchEvent?.({ type: 'keydown', key: '5', defaultPrevented: false, preventDefault() {} });
     await new Promise((r) => setTimeout(r, 10));
     const otherTabBtn = [...root.querySelectorAll('.settings-subnav-bar button')].find((b) =>
       String(b.textContent || '').includes('其他')

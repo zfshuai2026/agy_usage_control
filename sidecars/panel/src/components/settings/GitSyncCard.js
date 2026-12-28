@@ -529,8 +529,6 @@ export const GitSyncCard = defineComponent({
       else patchText(stateBadge, t('gitsync.statusDisabled'));
     }
 
-    void load(false);
-
     onCleanup(() => {
       disposed = true;
       clearMappingRowDestroyers();

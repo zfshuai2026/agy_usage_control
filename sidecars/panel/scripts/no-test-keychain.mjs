@@ -32,6 +32,7 @@ const SCRUBBED_HOST_ENV_KEYS = [
   'ANTIGRAVITY_DEVTOOLS_PORT_FILE',
   'ANTIGRAVITY_USER_DATA_DIR',
   'CHROME_DEVTOOLS_MCP_JS',
+  'USAGE_MONITOR_DATA_DIR',
   'USAGE_MONITOR_HOST_EXE',
   'USAGE_MONITOR_HOST_PPID',
   'USAGE_MONITOR_PLUGIN_DATA',
@@ -42,17 +43,18 @@ for (const key of SCRUBBED_HOST_ENV_KEYS) {
 }
 process.env.ANTIGRAVITY_LS_ADDRESS = 'test.invalid';
 
-if (!String(process.env.USAGE_MONITOR_DATA_DIR || '').trim()) {
-  const isolatedDataDir = mkdtempSync(join(tmpdir(), 'ag-um-test-data-'));
-  process.env.USAGE_MONITOR_DATA_DIR = isolatedDataDir;
-  process.once('exit', () => {
-    try {
-      rmSync(isolatedDataDir, { recursive: true, force: true });
-    } catch {
-      // Ignore temp cleanup errors on exit
-    }
-  });
+const isolatedTestRoot = mkdtempSync(join(tmpdir(), 'ag-um-test-worker-'));
+process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR = join(isolatedTestRoot, 'data');
+if (!String(process.env.ANTIGRAVITY_GEMINI_DIR || '').trim()) {
+  process.env.ANTIGRAVITY_GEMINI_DIR = join(isolatedTestRoot, 'gemini');
 }
+process.once('exit', () => {
+  try {
+    rmSync(isolatedTestRoot, { recursive: true, force: true });
+  } catch {
+    // Ignore temp cleanup errors on exit
+  }
+});
 
 const BLOCKED_BINS = new Set([
   'security',

@@ -4,7 +4,7 @@
 
 1. **单机实时遥测与双栖胶囊底座（`antigravity-usage-monitor` v1.6.6 全量能力）**
    - 顶栏 / 输入框实时悬浮胶囊、右侧辅助栏五标签面板、流式生成速度（`tok/s`）、首字延迟（`TTFT`）、10 通道上下文窗口构成拆解、多代理与 Swarm 追踪、历史日历热力图、`.xlsx` 报表导出、跨端会话迁移、宿主翻译包与原生主题自适应；
-   - **0 第三方 npm 依赖**，绝不修改宿主 `app.asar`。
+   - 轻量响应式组件架构（基于 `defineComponent` 细粒度 DOM 补丁引擎），**0 第三方 npm 依赖**，绝不修改宿主 `app.asar`。
 2. **团队共享额度核算、防篡改审计与双后端（`agy-family` v0.7.30 全量能力）**
    - 完整保留 `packages/core`、`packages/cli`、`packages/server-core`、`packages/server-node`（`Dockerfile` + SQLite 自托管）与 `packages/worker`（Cloudflare Workers + D1 + 全部 SQL Migrations、`wrangler.jsonc`）；
    - 完整保留步级里程表、`session.wipe` 删记录检测、`rate.underreport` 掉额换算率审计、`quota.outlier` 离群拦截、分叉历史去重、设备指纹、`426` 版本门禁与 `auto-lock` 双池独立 0-Token 超额拦截；

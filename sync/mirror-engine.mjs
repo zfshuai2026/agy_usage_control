@@ -215,14 +215,15 @@ async function ensureMirrorInitialized({
       });
     }
   }
-  // Ensure deterministic fallback committer identity & disable interactive GPG signing inside the isolated mirror
-  // so `git commit` and `git rebase` succeed even on fresh machines without global `git config user.name`.
+  // Ensure deterministic fallback committer identity, disable interactive GPG signing, and preserve
+  // exact LF/CRLF file bytes across macOS, Linux, and Windows inside the isolated mirror.
   await runGitCommand(['config', 'user.name', 'AGY Silent Sync'], { ...gitOpts, cwd: mirrorDir });
   await runGitCommand(['config', 'user.email', 'agy-sync@users.noreply.github.com'], {
     ...gitOpts,
     cwd: mirrorDir,
   });
   await runGitCommand(['config', 'commit.gpgsign', 'false'], { ...gitOpts, cwd: mirrorDir });
+  await runGitCommand(['config', 'core.autocrlf', 'false'], { ...gitOpts, cwd: mirrorDir });
 
   const remoteRes = await runGitCommand(['remote', 'get-url', 'origin'], {
     ...gitOpts,

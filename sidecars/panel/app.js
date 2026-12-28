@@ -57858,7 +57858,6 @@ syncTokenRowVisibility();
 if(latestStatus)renderStatus(latestStatus);
 else patchText(stateBadge,t('gitsync.statusDisabled'));
 }
-void load(false);
 onCleanup(()=>{
 disposed = true;
 clearMappingRowDestroyers();
@@ -58863,7 +58862,11 @@ versionCellEl,
 cloudPanel,
 updateAlertBox,
 hostI18nCard,
-beginHostI18nVisit:()=> hostI18nCard.refs.beginVisit(),
+gitSyncCard,
+beginHostI18nVisit:()=>{
+void gitSyncCard.refs.load(false);
+return hostI18nCard.refs.beginVisit();
+},
 loadHostI18n:(force = false)=> hostI18nCard.refs.load(force),
 renderSettings,
 renderFxStatus,

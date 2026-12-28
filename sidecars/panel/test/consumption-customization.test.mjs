@@ -1039,11 +1039,12 @@ test('Zero-module consumption deletion hides Usage tab, allows restoring in Sett
   uiStore.setState({ activeView: 'consumption' }, { sync: true });
 
   const app = App();
+  t.after(() => app.destroy());
   assert.equal(uiStore.getState().activeView, 'overview');
   assert.equal(app.refs.topPillNav.refs.tabButtons.has('consumption'), false);
-  assert.equal(app.refs.topPillNav.refs.tabButtons.size, 3);
+  assert.equal(app.refs.topPillNav.refs.tabButtons.size, 4);
 
-  // Restoring a module brings the Usage tab back to 4 items
+  // Restoring a module brings the Usage tab back to 5 items (including Family tab)
   telemetryStore.setState(
     {
       telemetry: {
@@ -1054,7 +1055,7 @@ test('Zero-module consumption deletion hides Usage tab, allows restoring in Sett
     { sync: true }
   );
   assert.equal(app.refs.topPillNav.refs.tabButtons.has('consumption'), true);
-  assert.equal(app.refs.topPillNav.refs.tabButtons.size, 4);
+  assert.equal(app.refs.topPillNav.refs.tabButtons.size, 5);
   app.destroy();
 
   // 4. ConsumptionCanvasHost hides standalone toolbar & all cards when 0 modules
