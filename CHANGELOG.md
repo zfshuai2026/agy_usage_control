@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.0.1 (`agy-family` protocol `v0.7.30`)
+
+### Updated
+- **Synced Upstream `agy-family` `v0.7.29` & `v0.7.30`**:
+  - Deduplicated repeated lock notices across processes (`#71`).
+  - Synced visible pause scope/expiry in Admin & mobile lock details (`#67`, D1 migration `0027_member_lock_pool.sql`).
+  - Added explicit device quota-activity timestamps (`#68`, D1 migration `0026_device_activity.sql`), weekly forecast helper, and exact retry recognition for retained historical totals (`#70`).
+
 ## v1.0.0 (`agy-family` protocol `v0.7.28`)
 
 ### Added

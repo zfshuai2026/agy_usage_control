@@ -1,6 +1,6 @@
 {
   "name": "agy-family",
-  "version": "0.7.28",
+  "version": "0.7.30",
   "description": "Unified Antigravity 2.0 Monorepo Plugin (AGY Usage & Team Control): antigravity-usage-monitor + agy-family + config-driven GitHub silent material sync.",
   "license": "GPL-3.0-or-later AND MIT",
   "type": "module",
