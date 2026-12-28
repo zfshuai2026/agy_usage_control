@@ -130,6 +130,7 @@ export const App = defineComponent({
       stepsView.el,
       familyView.el,
       settingsView.el,
+      activationGate.el,
     ]);
 
     const toastComponent = AppToast({ onDismiss: dismissUiToast });
@@ -176,7 +177,6 @@ export const App = defineComponent({
         topDeckEl,
         bannerSlotEl,
         stageEl,
-        activationGate.el,
         toastEl,
       ]
     );
@@ -184,11 +184,15 @@ export const App = defineComponent({
     function syncActivationGateLock() {
       const telemetry = telemetryStore.getState().telemetry;
       const unlocked = isTeamPluginActivated(telemetry);
+      const curActiveView = uiStore.getState().activeView;
       patchAttr(topDeckEl, 'hidden', !unlocked);
-      patchAttr(stageEl, 'hidden', !unlocked);
       patchAttr(activationGate.el, 'hidden', unlocked);
+      for (const [key, paneEl] of Object.entries(viewMap)) {
+        patchAttr(paneEl, 'hidden', !unlocked || key !== curActiveView);
+      }
       if (!unlocked) {
         patchAttr(bannerSlotEl, 'hidden', true);
+        activationGate.refs?.syncFromTelemetry?.();
         activationGate.refs?.viewScrollbar?.refresh();
       } else {
         syncGlobalBridgeBanner();
@@ -239,8 +243,14 @@ export const App = defineComponent({
           return;
         }
         topPillNav.setValue(activeView);
+        const unlocked = isTeamPluginActivated(telemetryStore.getState().telemetry);
         for (const [key, paneEl] of Object.entries(viewMap)) {
-          patchAttr(paneEl, 'hidden', key !== activeView);
+          patchAttr(paneEl, 'hidden', !unlocked || key !== activeView);
+        }
+        patchAttr(activationGate.el, 'hidden', unlocked);
+        if (!unlocked) {
+          activationGate.refs?.viewScrollbar?.refresh();
+          return;
         }
         if (activeView === 'overview') {
           overviewView.refs?.viewScrollbar?.refresh();

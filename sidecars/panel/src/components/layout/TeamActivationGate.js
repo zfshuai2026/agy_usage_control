@@ -278,9 +278,9 @@ export const TeamActivationGate = defineComponent({
     }
 
     const panel = Panel({
-      title: titleText,
+      title: [createSvgIcon('warning', { size: 13 }), titleText],
       className: 'team-gate-panel',
-      children: [
+      content: [
         h('div', { className: 'team-gate-body' }, [
           subtitleEl,
           errorBanner,
@@ -292,10 +292,12 @@ export const TeamActivationGate = defineComponent({
       ],
     });
 
-    const viewEl = h('section', { className: 'viewport-pane team-gate-pane', hidden: true }, [
-      panel.el,
-    ]);
-    const viewScrollbar = CustomScrollbar({ target: viewEl });
+    const stackEl = h('div', { className: 'family-view-stack team-gate-stack' }, [panel.el]);
+    const viewScrollbar = CustomScrollbar({
+      contentEl: stackEl,
+      className: 'view-pane team-gate-pane',
+    });
+    patchAttr(viewScrollbar.el, 'hidden', true);
 
     const unsubTel = telemetryStore.subscribe(
       (st) => ({
@@ -324,7 +326,7 @@ export const TeamActivationGate = defineComponent({
     });
 
     return {
-      el: viewEl,
+      el: viewScrollbar.el,
       refs: {
         viewScrollbar,
         syncFromTelemetry,

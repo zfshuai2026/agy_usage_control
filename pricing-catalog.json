@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "catalogVersion": "2026.12.23.1",
   "updatedAt": "2026-12-23T11:35:00+09:00",
-  "latestPluginVersion": "1.0.2",
+  "latestPluginVersion": "1.0.3",
   "releaseUrl": "https://github.com/zfshuai2026/agy_usage_control/releases/latest",
   "downloadUrl": "https://github.com/zfshuai2026/agy_usage_control/releases/latest/download/agy-usage-control.zip",
   "archiveFallbackUrl": "https://codeload.github.com/zfshuai2026/agy_usage_control/zip/refs/heads/main",

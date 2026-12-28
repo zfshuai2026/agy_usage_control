@@ -80901,9 +80901,9 @@ patchText(activateBtnText,t('gate.activateBtn'));
 syncFromTelemetry();
 }
 const panel = Panel({
-title: titleText,
+title:[createSvgIcon('warning',{size: 13}),titleText],
 className: 'team-gate-panel',
-children:[
+content:[
 h('div',{className: 'team-gate-body'},[
 subtitleEl,
 errorBanner,
@@ -80914,10 +80914,12 @@ activateBtn,
 ]),
 ],
 });
-const viewEl = h('section',{className: 'viewport-pane team-gate-pane',hidden: true},[
-panel.el,
-]);
-const viewScrollbar = CustomScrollbar({target: viewEl});
+const stackEl = h('div',{className: 'family-view-stack team-gate-stack'},[panel.el]);
+const viewScrollbar = CustomScrollbar({
+contentEl: stackEl,
+className: 'view-pane team-gate-pane',
+});
+patchAttr(viewScrollbar.el,'hidden',true);
 const unsubTel = telemetryStore.subscribe(
 (st)=>({
 hasBoard: Boolean(st.telemetry?.familyQuota?.hasMembership),
@@ -80942,7 +80944,7 @@ viewScrollbar.destroy();
 panel.destroy?.();
 });
 return{
-el: viewEl,
+el: viewScrollbar.el,
 refs:{
 viewScrollbar,
 syncFromTelemetry,
@@ -81040,6 +81042,7 @@ consumptionView.el,
 stepsView.el,
 familyView.el,
 settingsView.el,
+activationGate.el,
 ]);
 const toastComponent = AppToast({onDismiss: dismissUiToast});
 const toastEl = toastComponent.el;
@@ -81083,18 +81086,21 @@ sessionHeader.refs?.convSelect?.openAndFocusSearch?.();
 topDeckEl,
 bannerSlotEl,
 stageEl,
-activationGate.el,
 toastEl,
 ]
 );
 function syncActivationGateLock(){
 const telemetry = telemetryStore.getState().telemetry;
 const unlocked = isTeamPluginActivated(telemetry);
+const curActiveView = uiStore.getState().activeView;
 patchAttr(topDeckEl,'hidden',!unlocked);
-patchAttr(stageEl,'hidden',!unlocked);
 patchAttr(activationGate.el,'hidden',unlocked);
+for(const[key,paneEl]of Object.entries(viewMap)){
+patchAttr(paneEl,'hidden',!unlocked || key !== curActiveView);
+}
 if(!unlocked){
 patchAttr(bannerSlotEl,'hidden',true);
+activationGate.refs?.syncFromTelemetry?.();
 activationGate.refs?.viewScrollbar?.refresh();
 } else{
 syncGlobalBridgeBanner();
@@ -81141,8 +81147,14 @@ uiStore.setState({activeView: 'overview'});
 return;
 }
 topPillNav.setValue(activeView);
+const unlocked = isTeamPluginActivated(telemetryStore.getState().telemetry);
 for(const[key,paneEl]of Object.entries(viewMap)){
-patchAttr(paneEl,'hidden',key !== activeView);
+patchAttr(paneEl,'hidden',!unlocked || key !== activeView);
+}
+patchAttr(activationGate.el,'hidden',unlocked);
+if(!unlocked){
+activationGate.refs?.viewScrollbar?.refresh();
+return;
 }
 if(activeView === 'overview'){
 overviewView.refs?.viewScrollbar?.refresh();

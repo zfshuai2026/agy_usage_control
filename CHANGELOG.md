@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.0.3 (`agy-family` protocol `v0.7.30`)
+
+### Fixed
+- **Activation Gate Panel Form Rendering**: Fixed `TeamActivationGate` passing `content` (instead of `children`) to `Panel` and mounted its `CustomScrollbar` (`view-pane`) inside `viewport-stage` so both credential inputs and activation controls render properly inside the auxiliary panel and overlay popover.
+
 ## v1.0.2 (`agy-family` protocol `v0.7.30`)
 
 ### Added
