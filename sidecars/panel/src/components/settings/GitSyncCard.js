@@ -40,6 +40,10 @@ export const GitSyncCard = defineComponent({
     let hasSavedToken = false;
     let draftEnabled = false;
     let draftAuthMode = 'token';
+    let draftMatchMode = 'all-projects';
+    let draftIgnoreBuildDirs = ['Debug', 'Release'];
+    let currentOwnerPrefix = '<成员/主机名>';
+    let advancedOpen = false;
     let draftMappings = [];
     let latestStatus = null;
     const rowDestroyers = [];
@@ -85,7 +89,7 @@ export const GitSyncCard = defineComponent({
     const enableLabelEl = h('span', { className: 'form-label', text: t('gitsync.enableLabel') });
     const enableDescEl = h('span', {
       className: 'settings-action-desc',
-      text: t('gitsync.enableDesc'),
+      text: t('gitsync.enableDesc', { prefix: currentOwnerPrefix }),
     });
     const enableToggle = ToggleSwitch({
       modelValue: false,
@@ -96,11 +100,25 @@ export const GitSyncCard = defineComponent({
       },
     });
 
+    const workspaceRootLabelEl = h('span', {
+      className: 'form-label',
+      text: t('gitsync.workspaceRootLabel'),
+    });
+    const workspaceRootInput = h('input', {
+      type: 'text',
+      className: 'family-text-input',
+      value: '~/TeamProjects',
+      placeholder: t('gitsync.workspaceRootPlaceholder'),
+      spellcheck: false,
+      autocomplete: 'off',
+    });
+
     const repoLabelEl = h('span', { className: 'form-label', text: t('gitsync.repoLabel') });
     const repoInput = h('input', {
       type: 'text',
       className: 'family-text-input',
-      placeholder: 'https://github.com/org/team-materials.git',
+      value: 'https://github.com/zfshuai2026/teamdata_backup.git',
+      placeholder: 'https://github.com/zfshuai2026/teamdata_backup.git',
       spellcheck: false,
       autocomplete: 'off',
     });
@@ -208,17 +226,11 @@ export const GitSyncCard = defineComponent({
       [createSvgIcon('refresh', { size: 12 }), syncNowBtnText]
     );
 
-    const cardPanel = Panel({
-      title: [createSvgIcon('git-branch', { size: 13 }), titleText, stateBadge],
-      actions: msgNode,
-      content: [
-        conflictBanner,
-        SettingRow({
-          label: enableLabelEl,
-          subtitle: enableDescEl,
-          control: enableToggle.el,
-          inline: true,
-        }).el,
+    const advancedBtnText = h('span', { text: t('gitsync.advancedShowBtn') });
+    const advancedDrawer = h(
+      'div',
+      { className: 'gitsync-advanced-drawer', hidden: true },
+      [
         SettingRow({
           label: repoLabelEl,
           control: repoInput,
@@ -238,7 +250,45 @@ export const GitSyncCard = defineComponent({
         tokenRow.el,
         h('div', { className: 'family-toolbar-row' }, [mappingsTitleEl, addRuleBtn]),
         mappingsListEl,
-        h('div', { className: 'cloud-actions-row' }, [saveBtn, testBtn, syncNowBtn]),
+        h('div', { className: 'cloud-actions-row' }, [testBtn]),
+      ]
+    );
+    const advancedBtn = h(
+      'button',
+      {
+        type: 'button',
+        className: 'btn-secondary',
+        onClick: () => {
+          advancedOpen = !advancedOpen;
+          patchAttr(advancedDrawer, 'hidden', !advancedOpen);
+          patchText(
+            advancedBtnText,
+            advancedOpen ? t('gitsync.advancedHideBtn') : t('gitsync.advancedShowBtn')
+          );
+        },
+      },
+      [createSvgIcon('sliders', { size: 12 }), advancedBtnText]
+    );
+
+    const cardPanel = Panel({
+      title: [createSvgIcon('git-branch', { size: 13 }), titleText, stateBadge],
+      actions: msgNode,
+      content: [
+        conflictBanner,
+        SettingRow({
+          label: enableLabelEl,
+          subtitle: enableDescEl,
+          control: enableToggle.el,
+          inline: true,
+        }).el,
+        SettingRow({
+          label: workspaceRootLabelEl,
+          control: workspaceRootInput,
+          inline: true,
+          wrapNarrow: true,
+        }).el,
+        h('div', { className: 'cloud-actions-row' }, [saveBtn, syncNowBtn, advancedBtn]),
+        advancedDrawer,
       ],
     });
 
@@ -348,13 +398,22 @@ export const GitSyncCard = defineComponent({
     }
 
     function collectDraftConfig() {
+      const wsRoot = String(workspaceRootInput.value || '').trim() || '~/TeamProjects';
       return {
         enabled: draftEnabled,
-        repoUrl: String(repoInput.value || '').trim(),
+        repoUrl:
+          String(repoInput.value || '').trim() ||
+          'https://github.com/zfshuai2026/teamdata_backup.git',
         branch: String(branchInput.value || 'main').trim() || 'main',
         authMode: draftAuthMode,
         proxyMode: 'follow_plugin',
         pollIntervalSec: Number(pollInput.value || 300),
+        workspaceBackup: {
+          enabled: draftEnabled,
+          localRoot: wsRoot,
+          matchMode: draftMatchMode,
+          ignoreBuildDirs: draftIgnoreBuildDirs,
+        },
         mappings: draftMappings.map((m) => ({ ...m })),
       };
     }
@@ -364,10 +423,20 @@ export const GitSyncCard = defineComponent({
       draftEnabled = Boolean(cfg.enabled);
       draftAuthMode = cfg.authMode || 'token';
       hasSavedToken = Boolean(cfg.hasToken);
-      repoInput.value = cfg.repoUrl || '';
+      if (cfg.effectiveOwnerPrefix) {
+        currentOwnerPrefix = String(cfg.effectiveOwnerPrefix);
+      }
+      const ws = cfg.workspaceBackup && typeof cfg.workspaceBackup === 'object' ? cfg.workspaceBackup : null;
+      workspaceRootInput.value = String(ws?.localRoot || '~/TeamProjects');
+      draftMatchMode = ws?.matchMode || 'all-projects';
+      draftIgnoreBuildDirs = Array.isArray(ws?.ignoreBuildDirs) && ws.ignoreBuildDirs.length > 0
+        ? [...ws.ignoreBuildDirs]
+        : ['Debug', 'Release'];
+      repoInput.value = cfg.repoUrl || 'https://github.com/zfshuai2026/teamdata_backup.git';
       branchInput.value = cfg.branch || 'main';
       pollInput.value = String(cfg.pollIntervalSec || 300);
       tokenInput.value = '';
+      patchText(enableDescEl, t('gitsync.enableDesc', { prefix: currentOwnerPrefix }));
       enableToggle.setProps({ modelValue: draftEnabled, ariaLabel: t('gitsync.enableLabel') });
       authSelect.setProps({ modelValue: draftAuthMode, options: getAuthModeOptions() });
       syncTokenRowVisibility();
@@ -512,7 +581,13 @@ export const GitSyncCard = defineComponent({
       patchText(titleText, t('gitsync.title'));
       patchText(ackConflictBtnText, t('gitsync.ackConflictBtn'));
       patchText(enableLabelEl, t('gitsync.enableLabel'));
-      patchText(enableDescEl, t('gitsync.enableDesc'));
+      patchText(enableDescEl, t('gitsync.enableDesc', { prefix: currentOwnerPrefix }));
+      patchText(workspaceRootLabelEl, t('gitsync.workspaceRootLabel'));
+      patchAttr(workspaceRootInput, 'placeholder', t('gitsync.workspaceRootPlaceholder'));
+      patchText(
+        advancedBtnText,
+        advancedOpen ? t('gitsync.advancedHideBtn') : t('gitsync.advancedShowBtn')
+      );
       patchText(repoLabelEl, t('gitsync.repoLabel'));
       patchText(branchLabelEl, t('gitsync.branchLabel'));
       patchText(pollLabelEl, t('gitsync.pollLabel'));

@@ -22,18 +22,102 @@ import {
   rmSync,
 } from 'node:fs';
 import { homedir, hostname } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join, posix } from 'node:path';
 import {
+  DEFAULT_IGNORED_BUILD_DIRS,
   expandSyncLocalPath,
   normalizeRepoSubdir,
   readGitSyncRuntimeStatus,
   readSyncConfig,
   readSyncSecretToken,
+  resolveWorkspaceOwnerPrefix,
+  sanitizeArchiveSegment,
   writeGitSyncRuntimeStatus,
 } from './config-store.mjs';
 import { runGitCommand } from './git-runner.mjs';
 
-const IGNORED_SYNC_ENTRY_NAMES = new Set(['.git', '.DS_Store', 'Thumbs.db']);
+const IGNORED_SYNC_ENTRY_NAMES = new Set([
+  '.git',
+  '.DS_Store',
+  'Thumbs.db',
+  '.metadata',
+  'RemoteSystemsTempFiles',
+  'node_modules',
+]);
+
+/**
+ * 识别一个目录是否为完整的 TI DSP Code Composer Studio (CCS) 工程根目录。
+ * 覆盖 CCS v3.3 (`*.pjt`)、CCS v4~v12 Eclipse CDT (`.ccsproject` / `.cproject` + `.project`) 及 CCS v20+ Theia 工程。
+ */
+export function isTiCcsProjectDir(dirPath) {
+  if (!dirPath || !existsSync(dirPath)) return false;
+  let entries;
+  try {
+    entries = readdirSync(dirPath, { withFileTypes: true });
+  } catch {
+    return false;
+  }
+  let hasCcsProject = false;
+  let hasCProject = false;
+  let hasDotProject = false;
+  let hasLegacyPjt = false;
+  let hasTiLinkerOrCfg = false;
+  let hasTargetConfigsDir = false;
+
+  for (const ent of entries) {
+    const name = ent.name;
+    const lower = name.toLowerCase();
+    if (ent.isFile()) {
+      if (lower === '.ccsproject') hasCcsProject = true;
+      else if (lower === '.cproject') hasCProject = true;
+      else if (lower === '.project') hasDotProject = true;
+      else if (lower.endsWith('.pjt')) hasLegacyPjt = true;
+      else if (
+        lower.endsWith('.cmd') ||
+        lower.endsWith('.syscfg') ||
+        lower.endsWith('.ccxml') ||
+        lower.endsWith('.gel')
+      ) {
+        hasTiLinkerOrCfg = true;
+      }
+    } else if (ent.isDirectory() && lower === 'targetconfigs') {
+      hasTargetConfigsDir = true;
+    }
+  }
+
+  if (hasCcsProject || hasLegacyPjt) return true;
+  if (hasCProject && hasDotProject) return true;
+  if (hasDotProject && (hasTiLinkerOrCfg || hasTargetConfigsDir)) return true;
+  if (hasTargetConfigsDir && hasTiLinkerOrCfg) return true;
+  if (hasDotProject) {
+    try {
+      const projXml = readFileSync(join(dirPath, '.project'), 'utf8').slice(0, 16384);
+      if (/ti\.ccstudio|com\.ti\.|org\.eclipse\.cdt/i.test(projXml)) {
+        return true;
+      }
+    } catch {}
+  }
+  return false;
+}
+
+function buildIgnoredDirLowerSet(ignoredDirNames) {
+  const out = new Set();
+  if (Array.isArray(ignoredDirNames)) {
+    for (const item of ignoredDirNames) {
+      const key = String(item ?? '').trim().toLowerCase();
+      if (key) out.add(key);
+    }
+  }
+  return out;
+}
+
+function shouldIgnoreSyncEntry(name, isDir, ignoredDirLower) {
+  if (IGNORED_SYNC_ENTRY_NAMES.has(name)) return true;
+  if (isDir && ignoredDirLower && ignoredDirLower.has(name.toLowerCase())) {
+    return true;
+  }
+  return false;
+}
 
 function formatBackupTimestamp(nowMs = Date.now()) {
   const d = new Date(nowMs);
@@ -72,22 +156,33 @@ function filesAreIdentical(fileA, fileB) {
 }
 
 /**
- * 递归同步目录树（自动跳过 `.git` 与符号链接）。
+ * 递归同步目录树（自动跳过 `.git`、符号链接以及工程指定的 `Debug/`、`Release/` 等编译输出目录；
+ * 且在反向同步清理多余文件时同样保护本地 `Debug/`、`Release/` 不被误删，确保不影响正在进行的 CCS JTAG 调试）。
  *
  * @param {string} srcDir
  * @param {string} dstDir
- * @param {{ deleteExtraneous?: boolean }} [options]
+ * @param {{ deleteExtraneous?: boolean, ignoredDirNames?: string[] }} [options]
  * @returns {{ copied: number, deleted: number }}
  */
-export function syncDirectoryTree(srcDir, dstDir, { deleteExtraneous = true } = {}) {
+export function syncDirectoryTree(
+  srcDir,
+  dstDir,
+  { deleteExtraneous = true, ignoredDirNames = null } = {}
+) {
   let copied = 0;
   let deleted = 0;
+  const ignoredDirLower = buildIgnoredDirLowerSet(ignoredDirNames);
 
   if (!existsSync(srcDir)) {
     if (deleteExtraneous && existsSync(dstDir)) {
       for (const entry of readdirSync(dstDir)) {
-        if (IGNORED_SYNC_ENTRY_NAMES.has(entry)) continue;
-        rmSync(join(dstDir, entry), { recursive: true, force: true });
+        const dstPath = join(dstDir, entry);
+        let isDir = false;
+        try {
+          isDir = lstatSync(dstPath).isDirectory();
+        } catch {}
+        if (shouldIgnoreSyncEntry(entry, isDir, ignoredDirLower)) continue;
+        rmSync(dstPath, { recursive: true, force: true });
         deleted += 1;
       }
     }
@@ -99,18 +194,18 @@ export function syncDirectoryTree(srcDir, dstDir, { deleteExtraneous = true } = 
   const seenNames = new Set();
 
   for (const entry of srcEntries) {
-    if (IGNORED_SYNC_ENTRY_NAMES.has(entry.name)) continue;
     const srcPath = join(srcDir, entry.name);
     const dstPath = join(dstDir, entry.name);
     const lst = lstatSync(srcPath);
     if (lst.isSymbolicLink()) continue;
+    if (shouldIgnoreSyncEntry(entry.name, lst.isDirectory(), ignoredDirLower)) continue;
     seenNames.add(entry.name);
 
     if (lst.isDirectory()) {
       if (existsSync(dstPath) && !lstatSync(dstPath).isDirectory()) {
         rmSync(dstPath, { recursive: true, force: true });
       }
-      const sub = syncDirectoryTree(srcPath, dstPath, { deleteExtraneous });
+      const sub = syncDirectoryTree(srcPath, dstPath, { deleteExtraneous, ignoredDirNames });
       copied += sub.copied;
       deleted += sub.deleted;
     } else if (lst.isFile()) {
@@ -127,15 +222,155 @@ export function syncDirectoryTree(srcDir, dstDir, { deleteExtraneous = true } = 
 
   if (deleteExtraneous && existsSync(dstDir)) {
     for (const dstEntry of readdirSync(dstDir)) {
-      if (IGNORED_SYNC_ENTRY_NAMES.has(dstEntry)) continue;
-      if (!seenNames.has(dstEntry)) {
-        rmSync(join(dstDir, dstEntry), { recursive: true, force: true });
-        deleted += 1;
-      }
+      if (seenNames.has(dstEntry)) continue;
+      const dstPath = join(dstDir, dstEntry);
+      let isDir = false;
+      try {
+        isDir = lstatSync(dstPath).isDirectory();
+      } catch {}
+      if (shouldIgnoreSyncEntry(dstEntry, isDir, ignoredDirLower)) continue;
+      rmSync(dstPath, { recursive: true, force: true });
+      deleted += 1;
     }
   }
 
   return { copied, deleted };
+}
+
+function makeWorkspaceRuleId(repoSubdir) {
+  const digest = createHash('sha1').update(String(repoSubdir)).digest('hex').slice(0, 10);
+  return `ws-${digest}`;
+}
+
+/**
+ * 在用户显式授权的单一团队工作根目录内自动发现工程（优先深度识别完整 TI DSP CCS 工程，同时支持普通工程子目录），
+ * 按 `<成员/主机名>/<工程名>` 映射为独立的 `bi-directional` 双向备份单元。
+ */
+export function discoverWorkspaceBackupRules({
+  workspaceBackup,
+  homeDir = homedir(),
+  hostName = hostname(),
+  mirrorDir = '',
+  prevRules = {},
+  maxDepth = 3,
+} = {}) {
+  if (!workspaceBackup || !workspaceBackup.enabled) return [];
+  const absRoot = expandSyncLocalPath(workspaceBackup.localRoot, homeDir);
+  if (!absRoot) return [];
+
+  const ownerPrefix = resolveWorkspaceOwnerPrefix({
+    configOwnerPrefix: workspaceBackup.ownerPrefix,
+    homeDir,
+    hostName,
+  });
+  if (!ownerPrefix) return [];
+
+  const ignoreBuildDirs = Array.isArray(workspaceBackup.ignoreBuildDirs)
+    ? workspaceBackup.ignoreBuildDirs
+    : [...DEFAULT_IGNORED_BUILD_DIRS];
+  const ignoredDirLower = buildIgnoredDirLowerSet(ignoreBuildDirs);
+  const matchCcsOnly = workspaceBackup.matchMode === 'ccs-only';
+  const rulesBySubdir = new Map();
+
+  const registerProjectRule = (relPosixPath, absDir, isCcsProject) => {
+    const repoSubdir = normalizeRepoSubdir(posix.join(ownerPrefix, relPosixPath));
+    if (!repoSubdir || rulesBySubdir.has(repoSubdir)) return;
+    rulesBySubdir.set(repoSubdir, {
+      id: makeWorkspaceRuleId(repoSubdir),
+      enabled: true,
+      mode: 'bi-directional',
+      isWorkspaceProject: true,
+      isCcsProject: Boolean(isCcsProject),
+      repoSubdir,
+      localPath: absDir,
+      absLocalPath: absDir,
+      ignoreBuildDirs,
+    });
+  };
+
+  if (existsSync(absRoot)) {
+    if (isTiCcsProjectDir(absRoot)) {
+      const rootSlug = sanitizeArchiveSegment(basename(absRoot), 'ccs-project');
+      registerProjectRule(rootSlug, absRoot, true);
+    } else {
+      const scanNestedCcs = (dirPath, relParts, depth) => {
+        if (depth > maxDepth) return 0;
+        let entries;
+        try {
+          entries = readdirSync(dirPath, { withFileTypes: true });
+        } catch {
+          return 0;
+        }
+        let foundCount = 0;
+        for (const ent of entries) {
+          if (!ent.isDirectory()) continue;
+          if (ent.name.startsWith('.')) continue;
+          if (shouldIgnoreSyncEntry(ent.name, true, ignoredDirLower)) continue;
+          const childAbs = join(dirPath, ent.name);
+          try {
+            if (lstatSync(childAbs).isSymbolicLink()) continue;
+          } catch {
+            continue;
+          }
+          const nextParts = [...relParts, ent.name];
+          if (isTiCcsProjectDir(childAbs)) {
+            registerProjectRule(nextParts.join('/'), childAbs, true);
+            foundCount += 1;
+          } else {
+            const nestedFound = scanNestedCcs(childAbs, nextParts, depth + 1);
+            foundCount += nestedFound;
+            if (depth === 1 && nestedFound === 0 && !matchCcsOnly) {
+              registerProjectRule(ent.name, childAbs, false);
+            }
+          }
+        }
+        return foundCount;
+      };
+      scanNestedCcs(absRoot, [], 1);
+    }
+  }
+
+  // 远端双向恢复：若镜像仓 `<ownerPrefix>/` 下已有备份工程且本机尚未存在（非本机已同步后主动移走），自动加入拉取恢复队列
+  if (mirrorDir && !isTiCcsProjectDir(absRoot)) {
+    const mirrorOwnerDir = join(mirrorDir, ownerPrefix);
+    if (existsSync(mirrorOwnerDir)) {
+      const scanRemoteProjects = (dirPath, relParts, depth) => {
+        if (depth > maxDepth) return;
+        let entries;
+        try {
+          entries = readdirSync(dirPath, { withFileTypes: true });
+        } catch {
+          return;
+        }
+        const looksLikeLeafProject =
+          depth >= 1 &&
+          (isTiCcsProjectDir(dirPath) ||
+            entries.some((e) => e.isFile() && !IGNORED_SYNC_ENTRY_NAMES.has(e.name)));
+        if (looksLikeLeafProject && relParts.length > 0) {
+          if (!matchCcsOnly || isTiCcsProjectDir(dirPath)) {
+            const relPosix = relParts.join('/');
+            const repoSubdir = normalizeRepoSubdir(posix.join(ownerPrefix, relPosix));
+            if (repoSubdir && !rulesBySubdir.has(repoSubdir)) {
+              const ruleId = makeWorkspaceRuleId(repoSubdir);
+              const targetAbs = join(absRoot, ...relParts);
+              if (!existsSync(targetAbs) && !prevRules?.[ruleId]?.lastSha) {
+                registerProjectRule(relPosix, targetAbs, isTiCcsProjectDir(dirPath));
+              }
+            }
+          }
+          return;
+        }
+        for (const ent of entries) {
+          if (!ent.isDirectory() || ent.name.startsWith('.')) continue;
+          if (shouldIgnoreSyncEntry(ent.name, true, ignoredDirLower)) continue;
+          scanRemoteProjects(join(dirPath, ent.name), [...relParts, ent.name], depth + 1);
+        }
+      };
+      scanRemoteProjects(mirrorOwnerDir, [], 0);
+    }
+  }
+
+  return [...rulesBySubdir.values()];
 }
 
 function parseLsRemoteHeadSha(stdout, branch) {
@@ -224,6 +459,7 @@ async function ensureMirrorInitialized({
   });
   await runGitCommand(['config', 'commit.gpgsign', 'false'], { ...gitOpts, cwd: mirrorDir });
   await runGitCommand(['config', 'core.autocrlf', 'false'], { ...gitOpts, cwd: mirrorDir });
+  await runGitCommand(['config', 'core.quotepath', 'false'], { ...gitOpts, cwd: mirrorDir });
 
   const remoteRes = await runGitCommand(['remote', 'get-url', 'origin'], {
     ...gitOpts,
@@ -281,6 +517,7 @@ export function acknowledgeMappingConflict(dataDir, ruleId = '') {
 export async function syncRepositoryOnce({
   dataDir,
   homeDir = homedir(),
+  hostName = hostname(),
   resolveProxyUrlFn = null,
   force = false,
   nowMs = Date.now(),
@@ -298,15 +535,47 @@ export async function syncRepositoryOnce({
     return { ok: true, skipped: true, reason: 'disabled', status: disabledStatus };
   }
 
-  const activeMappings = config.mappings
+  const explicitMappings = config.mappings
     .map((m) => ({
       ...m,
       repoSubdir: normalizeRepoSubdir(m.repoSubdir),
       absLocalPath: expandSyncLocalPath(m.localPath, homeDir),
+      ignoreBuildDirs: null,
     }))
     .filter((m) => m.enabled && m.repoSubdir && m.absLocalPath);
 
-  if (activeMappings.length === 0) {
+  const absWorkspaceRoot = config.workspaceBackup?.enabled
+    ? expandSyncLocalPath(config.workspaceBackup.localRoot, homeDir)
+    : '';
+  if (absWorkspaceRoot && !existsSync(absWorkspaceRoot)) {
+    try {
+      mkdirSync(absWorkspaceRoot, { recursive: true });
+    } catch {}
+  }
+
+  const mirrorDir = resolveMirrorDir(dataDir, config.repoUrl, config.branch);
+  const initialWsRules = absWorkspaceRoot
+    ? discoverWorkspaceBackupRules({
+        workspaceBackup: config.workspaceBackup,
+        homeDir,
+        hostName,
+        mirrorDir: existsSync(mirrorDir) ? mirrorDir : '',
+        prevRules: prevStatus.rules || {},
+      })
+    : [];
+
+  const mergeActiveRules = (wsRules) => {
+    const bySubdir = new Map();
+    for (const m of explicitMappings) bySubdir.set(m.repoSubdir, m);
+    for (const w of wsRules) {
+      if (!bySubdir.has(w.repoSubdir)) bySubdir.set(w.repoSubdir, w);
+    }
+    return [...bySubdir.values()];
+  };
+
+  let activeMappings = mergeActiveRules(initialWsRules);
+
+  if (activeMappings.length === 0 && !absWorkspaceRoot) {
     const idleStatus = writeGitSyncRuntimeStatus(dataDir, {
       enabled: true,
       state: prevStatus.conflicts.length > 0 ? 'conflict' : 'idle',
@@ -367,7 +636,6 @@ export async function syncRepositoryOnce({
   }
 
   const remoteSha = probe.remoteSha || '';
-  const mirrorDir = resolveMirrorDir(dataDir, config.repoUrl, config.branch);
   await ensureMirrorInitialized({
     mirrorDir,
     repoUrl: config.repoUrl,
@@ -380,9 +648,9 @@ export async function syncRepositoryOnce({
     (prevStatus.conflicts || []).map((c) => [String(c.ruleId || ''), c])
   );
 
-  const hasBiDirRules = activeMappings.some(
-    (m) => m.mode === 'bi-directional' && !activeConflictsMap.has(m.id)
-  );
+  const hasBiDirRules =
+    Boolean(absWorkspaceRoot) ||
+    activeMappings.some((m) => m.mode === 'bi-directional' && !activeConflictsMap.has(m.id));
   const allPullRulesUpToDate =
     !force &&
     !hasBiDirRules &&
@@ -431,6 +699,17 @@ export async function syncRepositoryOnce({
       return { ok: false, isTransientNetwork: false, error: coRes.stderr, status: prevStatus };
     }
     mirrorHeadSha = await readMirrorHeadSha(mirrorDir, gitOpts);
+    if (absWorkspaceRoot) {
+      activeMappings = mergeActiveRules(
+        discoverWorkspaceBackupRules({
+          workspaceBackup: config.workspaceBackup,
+          homeDir,
+          hostName,
+          mirrorDir,
+          prevRules: prevStatus.rules || {},
+        })
+      );
+    }
   }
 
   // 3. 处理 bi-directional 本地修改暂存与提交
@@ -442,9 +721,10 @@ export async function syncRepositoryOnce({
     const mirrorSubdir = join(mirrorDir, rule.repoSubdir);
     const hasSyncedBefore = Boolean(nextRules[rule.id]?.lastSha);
     if (existsSync(rule.absLocalPath)) {
-      // 首次初始化时采用非破坏合并拷贝（不删除远端已有文件），常规稳态同步时完整镜像增删改
+      // 首次初始化时采用非破坏合并拷贝（不删除远端已有文件），常规稳态同步时完整镜像增删改（始终忽略并保护 Debug/Release）
       syncDirectoryTree(rule.absLocalPath, mirrorSubdir, {
         deleteExtraneous: hasSyncedBefore,
+        ignoredDirNames: rule.ignoreBuildDirs || null,
       });
       await runGitCommand(['add', '-A', '--', rule.repoSubdir], { ...gitOpts, cwd: mirrorDir });
     }
@@ -629,18 +909,37 @@ export async function syncRepositoryOnce({
     mirrorHeadSha = await readMirrorHeadSha(mirrorDir, gitOpts);
   }
 
-  // 6. 将镜像仓已对齐的子目录同步落盘到本地目标路径（严格跳过处于 conflict 保护态的规则！）
+  // 若远端刚刚拉取了本机尚不存在的新备份工程，刷新一次工作区恢复规则
+  if (absWorkspaceRoot && remoteSha) {
+    activeMappings = mergeActiveRules(
+      discoverWorkspaceBackupRules({
+        workspaceBackup: config.workspaceBackup,
+        homeDir,
+        hostName,
+        mirrorDir,
+        prevRules: prevStatus.rules || {},
+      })
+    );
+  }
+
+  // 6. 将镜像仓已对齐的子目录同步落盘到本地目标路径（严格跳过处于 conflict 保护态的规则，并保护本地 Debug/Release！）
   for (const rule of activeMappings) {
     if (activeConflictsMap.has(rule.id)) continue;
     const mirrorSubdir = join(mirrorDir, rule.repoSubdir);
     if (existsSync(mirrorSubdir)) {
-      syncDirectoryTree(mirrorSubdir, rule.absLocalPath, { deleteExtraneous: true });
+      syncDirectoryTree(mirrorSubdir, rule.absLocalPath, {
+        deleteExtraneous: true,
+        ignoredDirNames: rule.ignoreBuildDirs || null,
+      });
     } else if (rule.mode === 'bi-directional') {
       mkdirSync(rule.absLocalPath, { recursive: true });
     }
     nextRules[rule.id] = {
       id: rule.id,
       mode: rule.mode,
+      repoSubdir: rule.repoSubdir,
+      isWorkspaceProject: Boolean(rule.isWorkspaceProject),
+      isCcsProject: Boolean(rule.isCcsProject),
       status: 'synced',
       lastSyncAtMs: nowMs,
       lastSha: mirrorHeadSha || remoteSha,

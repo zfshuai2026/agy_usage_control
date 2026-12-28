@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "enabled": false,
+  "enabled": true,
   "repoUrl": "https://github.com/zfshuai2026/teamdata_backup.git",
   "branch": "main",
   "authMode": "token",
@@ -8,20 +8,12 @@
   "pollIntervalSec": 300,
   "debounceSec": 10,
   "gitTimeoutMs": 15000,
-  "mappings": [
-    {
-      "id": "rule-team-standards",
-      "enabled": false,
-      "mode": "pull-only",
-      "repoSubdir": "team-standards",
-      "localPath": "~/TeamMaterials/standards"
-    },
-    {
-      "id": "rule-shared-notes",
-      "enabled": false,
-      "mode": "bi-directional",
-      "repoSubdir": "shared-notes",
-      "localPath": "~/TeamMaterials/shared-notes"
-    }
-  ]
+  "workspaceBackup": {
+    "enabled": true,
+    "localRoot": "~/TeamProjects",
+    "ownerPrefix": "",
+    "matchMode": "all-projects",
+    "ignoreBuildDirs": ["Debug", "Release"]
+  },
+  "mappings": []
 }

@@ -17,6 +17,7 @@ import { telemetryStore } from '../../store/telemetryState.js';
 import { showUiToast } from '../../store/uiStore.js';
 import { CustomScrollbar } from '../ui/CustomScrollbar.js';
 import { Panel } from '../ui/Panel.js';
+import { ToggleSwitch } from '../ui/ToggleSwitch.js';
 
 export function isTeamPluginActivated(telemetry) {
   if (!telemetry || typeof telemetry !== 'object') return true;
@@ -34,6 +35,7 @@ export const TeamActivationGate = defineComponent({
     let showRebindInvite = false;
     let showReplaceToken = false;
     let proxyInitialized = false;
+    let draftWorkspaceBackupEnabled = true;
 
     const titleText = h('span', { text: t('gate.title') });
     const subtitleEl = h('p', { className: 'team-gate-subtitle', text: t('gate.subtitle') });
@@ -117,6 +119,33 @@ export const TeamActivationGate = defineComponent({
       step2DescEl,
       step2DetailEl,
       tokenInputWrap,
+    ]);
+
+    // Step 3: Explicit Single-Root Authorized Workspace Bi-Directional Backup (default ON)
+    const step3TitleEl = h('span', { className: 'team-gate-step-title', text: t('gate.step3Title') });
+    const step3DescEl = h('div', { className: 'team-gate-step-desc', text: t('gate.step3Desc') });
+    const workspaceRootInput = h('input', {
+      type: 'text',
+      className: 'form-input',
+      value: '~/TeamProjects',
+      placeholder: t('gate.step3RootPlaceholder'),
+      autocomplete: 'off',
+      spellcheck: 'false',
+    });
+    const workspaceRootWrap = h('div', { className: 'team-gate-input-wrap' }, [workspaceRootInput]);
+    const workspaceToggle = ToggleSwitch({
+      modelValue: true,
+      ariaLabel: t('gate.step3Title'),
+      onUpdateModelValue: (val) => {
+        draftWorkspaceBackupEnabled = Boolean(val);
+        workspaceToggle.setProps({ modelValue: draftWorkspaceBackupEnabled });
+        patchAttr(workspaceRootWrap, 'hidden', !draftWorkspaceBackupEnabled);
+      },
+    });
+    const step3Card = h('div', { className: 'team-gate-step-card' }, [
+      h('div', { className: 'team-gate-step-head' }, [step3TitleEl, workspaceToggle.el]),
+      step3DescEl,
+      workspaceRootWrap,
     ]);
 
     // Optional Network Proxy override (prevents bootstrap deadlock if proxy port differs)
@@ -205,6 +234,22 @@ export const TeamActivationGate = defineComponent({
           showReplaceToken = false;
         }
 
+        const wsRoot = String(workspaceRootInput.value || '').trim() || '~/TeamProjects';
+        const cfgRes = await postGitSyncAction({
+          action: 'save_config',
+          config: {
+            enabled: draftWorkspaceBackupEnabled,
+            workspaceBackup: {
+              enabled: draftWorkspaceBackupEnabled,
+              localRoot: wsRoot,
+            },
+          },
+          triggerSync: draftWorkspaceBackupEnabled,
+        });
+        if (!cfgRes?.ok) {
+          throw new Error(cfgRes?.error || t('gitsync.actionFailedMsg'));
+        }
+
         await fetchTelemetry({ force: true });
         if (!disposed) {
           showUiToast({
@@ -270,6 +315,9 @@ export const TeamActivationGate = defineComponent({
       patchText(step2DescEl, t('gate.step2Desc'));
       patchText(step2ChangeBtnText, t('gate.step2ChangeBtn'));
       patchAttr(tokenInput, 'placeholder', t('gate.step2Placeholder'));
+      patchText(step3TitleEl, t('gate.step3Title'));
+      patchText(step3DescEl, t('gate.step3Desc'));
+      patchAttr(workspaceRootInput, 'placeholder', t('gate.step3RootPlaceholder'));
       patchText(proxyLabelEl, t('gate.proxyLabel'));
       if (!isSubmitting) {
         patchText(activateBtnText, t('gate.activateBtn'));
@@ -286,6 +334,7 @@ export const TeamActivationGate = defineComponent({
           errorBanner,
           step1Card,
           step2Card,
+          step3Card,
           proxyCard,
           activateBtn,
         ]),
@@ -321,6 +370,7 @@ export const TeamActivationGate = defineComponent({
       disposed = true;
       unsubTel();
       unsubLocale();
+      workspaceToggle.destroy();
       viewScrollbar.destroy();
       panel.destroy?.();
     });

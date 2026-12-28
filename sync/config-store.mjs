@@ -8,18 +8,117 @@
  */
 
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { homedir, hostname } from 'node:os';
 import { dirname, isAbsolute, join, posix, resolve } from 'node:path';
 
 export const SYNC_AUTH_MODES = Object.freeze(['token', 'gh', 'ssh']);
 export const SYNC_PROXY_MODES = Object.freeze(['follow_plugin', 'direct']);
 export const SYNC_MAPPING_MODES = Object.freeze(['pull-only', 'bi-directional']);
+export const WORKSPACE_BACKUP_MATCH_MODES = Object.freeze(['all-projects', 'ccs-only']);
+export const DEFAULT_WORKSPACE_BACKUP_ROOT = '~/TeamProjects';
+export const DEFAULT_IGNORED_BUILD_DIRS = Object.freeze(['Debug', 'Release']);
 
 export const DEFAULT_SYNC_POLL_INTERVAL_SEC = 300;
 export const DEFAULT_SYNC_DEBOUNCE_SEC = 10;
 export const DEFAULT_SYNC_GIT_TIMEOUT_MS = 15000;
 
 export const DEFAULT_SYNC_REPO_URL = 'https://github.com/zfshuai2026/teamdata_backup.git';
+
+export function sanitizeArchiveSegment(rawSegment, fallback = '') {
+  const cleaned = String(rawSegment ?? '')
+    .trim()
+    .replace(/[/\\:*?"<>|\x00-\x1f\x7f\s]+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^[.-]+|[.-]+$/g, '')
+    .slice(0, 48);
+  if (!cleaned || cleaned === '.' || cleaned === '..' || cleaned.toLowerCase() === '.git') {
+    return fallback;
+  }
+  return cleaned;
+}
+
+function readLocalFamilyMemberName(home = homedir()) {
+  if (!home) return '';
+  const baseDir = join(home, '.config', 'agy-family');
+  const clientRaw = readJsonFileSafe(join(baseDir, 'client.json'));
+  if (!clientRaw) return '';
+  let active = null;
+  if (Array.isArray(clientRaw.memberships) && clientRaw.memberships.length > 0) {
+    active =
+      clientRaw.memberships.find((m) => m && m.id === clientRaw.activeId) ||
+      clientRaw.memberships[0];
+  } else if (clientRaw.url) {
+    active = clientRaw;
+  }
+  if (!active || typeof active !== 'object') return '';
+  const directName = String(active.memberName || active.name || '').trim();
+  if (directName) return directName;
+  const relState = String(active.stateDir || '').trim();
+  const stateDir =
+    relState && /^memberships\/[A-Za-z0-9_-]{1,64}$/.test(relState)
+      ? join(baseDir, relState)
+      : baseDir;
+  const lastRes = readJsonFileSafe(join(stateDir, 'last-result.json'));
+  return String(lastRes?.member?.name || '').trim();
+}
+
+/**
+ * 解析远端备份隔离前缀：按 `<成员名>/<主机名>` 分目录归档，未绑定成员名时回退 `<主机名>`。
+ */
+export function resolveWorkspaceOwnerPrefix({
+  configOwnerPrefix = '',
+  homeDir = homedir(),
+  hostName = hostname(),
+} = {}) {
+  const explicit = normalizeRepoSubdir(configOwnerPrefix);
+  if (explicit) return explicit;
+  const memberSeg = sanitizeArchiveSegment(readLocalFamilyMemberName(homeDir), '');
+  const strippedHost = String(hostName || 'host')
+    .trim()
+    .replace(/\.(local|lan|home|internal)$/i, '');
+  const hostSeg = sanitizeArchiveSegment(strippedHost, 'host');
+  if (memberSeg && memberSeg.toLowerCase() !== hostSeg.toLowerCase()) {
+    return `${memberSeg}/${hostSeg}`;
+  }
+  return hostSeg;
+}
+
+export function normalizeWorkspaceBackupConfig(raw) {
+  const obj = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  const enabled = obj.enabled === undefined ? true : Boolean(obj.enabled);
+  const rawRoot = String(obj.localRoot ?? DEFAULT_WORKSPACE_BACKUP_ROOT)
+    .trim()
+    .slice(0, 420);
+  const localRoot = rawRoot || DEFAULT_WORKSPACE_BACKUP_ROOT;
+  const ownerPrefix = normalizeRepoSubdir(obj.ownerPrefix || '');
+  const matchMode = WORKSPACE_BACKUP_MATCH_MODES.includes(obj.matchMode)
+    ? obj.matchMode
+    : 'all-projects';
+  const rawIgnore = Array.isArray(obj.ignoreBuildDirs)
+    ? obj.ignoreBuildDirs
+    : DEFAULT_IGNORED_BUILD_DIRS;
+  const seenLower = new Set();
+  const ignoreBuildDirs = [];
+  for (const item of rawIgnore) {
+    const seg = String(item ?? '')
+      .trim()
+      .replace(/[/\\]+/g, '');
+    if (!seg || seg === '.' || seg === '..' || seg.toLowerCase() === '.git') continue;
+    const key = seg.toLowerCase();
+    if (seenLower.has(key)) continue;
+    seenLower.add(key);
+    ignoreBuildDirs.push(seg.slice(0, 48));
+    if (ignoreBuildDirs.length >= 16) break;
+  }
+  return {
+    enabled,
+    localRoot,
+    ownerPrefix,
+    matchMode,
+    ignoreBuildDirs:
+      ignoreBuildDirs.length > 0 ? ignoreBuildDirs : [...DEFAULT_IGNORED_BUILD_DIRS],
+  };
+}
 
 export function createDefaultSyncConfig() {
   return {
@@ -32,22 +131,8 @@ export function createDefaultSyncConfig() {
     pollIntervalSec: DEFAULT_SYNC_POLL_INTERVAL_SEC,
     debounceSec: DEFAULT_SYNC_DEBOUNCE_SEC,
     gitTimeoutMs: DEFAULT_SYNC_GIT_TIMEOUT_MS,
-    mappings: [
-      {
-        id: 'rule-team-standards',
-        enabled: false,
-        mode: 'pull-only',
-        repoSubdir: 'team-standards',
-        localPath: '~/TeamMaterials/standards',
-      },
-      {
-        id: 'rule-shared-notes',
-        enabled: false,
-        mode: 'bi-directional',
-        repoSubdir: 'shared-notes',
-        localPath: '~/TeamMaterials/shared-notes',
-      },
-    ],
+    workspaceBackup: normalizeWorkspaceBackupConfig(null),
+    mappings: [],
   };
 }
 
@@ -219,6 +304,13 @@ export function normalizeSyncConfig(raw) {
     seenIds.add(uniqueId);
     mappings.push({ ...norm, id: uniqueId });
   }
+  const hasExplicitLegacyMappingsOnly =
+    (raw.workspaceBackup === undefined || raw.workspaceBackup === null) &&
+    Array.isArray(raw.mappings) &&
+    raw.mappings.length > 0;
+  const workspaceBackup = hasExplicitLegacyMappingsOnly
+    ? { ...normalizeWorkspaceBackupConfig(null), enabled: false }
+    : normalizeWorkspaceBackupConfig(raw.workspaceBackup);
   return {
     version: 1,
     enabled: Boolean(raw.enabled),
@@ -229,6 +321,7 @@ export function normalizeSyncConfig(raw) {
     pollIntervalSec: clampInt(raw.pollIntervalSec, 30, 86400, DEFAULT_SYNC_POLL_INTERVAL_SEC),
     debounceSec: clampInt(raw.debounceSec, 2, 600, DEFAULT_SYNC_DEBOUNCE_SEC),
     gitTimeoutMs: clampInt(raw.gitTimeoutMs, 3000, 60000, DEFAULT_SYNC_GIT_TIMEOUT_MS),
+    workspaceBackup,
     mappings,
   };
 }
@@ -313,8 +406,14 @@ export function maskSecretTokenHint(token) {
 export function readPublicSyncConfig(dataDir, opts = {}) {
   const config = readSyncConfig(dataDir);
   const token = readSyncSecretToken(dataDir, opts);
+  const effectiveOwnerPrefix = resolveWorkspaceOwnerPrefix({
+    configOwnerPrefix: config.workspaceBackup?.ownerPrefix,
+    homeDir: opts?.home || homedir(),
+    hostName: opts?.hostName || hostname(),
+  });
   return {
     ...config,
+    effectiveOwnerPrefix,
     hasToken: Boolean(token),
     tokenHint: maskSecretTokenHint(token),
   };

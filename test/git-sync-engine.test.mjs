@@ -16,6 +16,8 @@ import {
 import { scrubSecretsFromGitOutput } from '../sync/git-runner.mjs';
 import {
   acknowledgeMappingConflict,
+  discoverWorkspaceBackupRules,
+  isTiCcsProjectDir,
   syncRepositoryOnce,
   testRemoteRepository,
 } from '../sync/mirror-engine.mjs';
@@ -255,4 +257,174 @@ test('unreachable proxy or timeout triggers silent exponential backoff without t
   assert.equal(st.state, 'backoff');
   assert.ok(st.backoffUntilMs > Date.now());
   assert.equal(existsSync(join(homeDir, 'Docs')), true);
+});
+
+test('authorized workspace backup archives TI DSP CCS projects under <member/host>/<project>, skips Debug/Release, preserves local JTAG build files, and restores bidirectionally', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-gitsync-ccs-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const bareDir = join(root, 'teamdata_backup.git');
+  mkdirSync(bareDir, { recursive: true });
+  gitExec(bareDir, ['init', '--bare', '-b', 'main']);
+
+  // Member A on WIN-DSP01 with an authorized ~/TeamProjects workspace containing a CCS Workspace + nested TI DSP CCS project
+  const homeA = join(root, 'home-a');
+  const dataA = join(root, 'data-a');
+  mkdirSync(join(homeA, '.config', 'agy-family'), { recursive: true });
+  writeFileSync(
+    join(homeA, '.config', 'agy-family', 'client.json'),
+    JSON.stringify({ url: 'https://family.example.invalid', memberName: 'zhuangfushuai' }),
+    'utf8'
+  );
+
+  const wsRootA = join(homeA, 'TeamProjects');
+  const ccsWorkspaceDir = join(wsRootA, 'CCS_OBC_Workspace');
+  const ccsProjDir = join(ccsWorkspaceDir, 'LLC_3kW_F280049C');
+  mkdirSync(join(ccsWorkspaceDir, '.metadata'), { recursive: true });
+  writeFileSync(join(ccsWorkspaceDir, '.metadata', 'lock'), 'eclipse-lock', 'utf8');
+  mkdirSync(join(ccsProjDir, 'targetConfigs'), { recursive: true });
+  mkdirSync(join(ccsProjDir, 'Debug'), { recursive: true });
+  mkdirSync(join(ccsProjDir, 'Release'), { recursive: true });
+
+  writeFileSync(join(ccsProjDir, '.ccsproject'), '<projectOptions/>', 'utf8');
+  writeFileSync(join(ccsProjDir, '.cproject'), '<cproject/>', 'utf8');
+  writeFileSync(join(ccsProjDir, '.project'), '<projectDescription/>', 'utf8');
+  writeFileSync(join(ccsProjDir, '28004x_generic_flash_lnk.cmd'), 'MEMORY { PAGE 0 : }', 'utf8');
+  writeFileSync(join(ccsProjDir, 'llc_control.syscfg'), '// TI SysConfig\n', 'utf8');
+  writeFileSync(join(ccsProjDir, 'targetConfigs', 'TMS320F280049C.ccxml'), '<configurations/>', 'utf8');
+  writeFileSync(join(ccsProjDir, 'main.c'), 'int main(void) { return 0; }\n', 'utf8');
+  // Build outputs inside Debug/ & Release/ must NEVER be uploaded, yet must remain untouched locally!
+  writeFileSync(join(ccsProjDir, 'Debug', 'LLC_3kW_F280049C.out'), 'DSP_BINARY_OUT', 'utf8');
+  writeFileSync(join(ccsProjDir, 'Debug', 'main.obj'), 'DSP_OBJ', 'utf8');
+  writeFileSync(join(ccsProjDir, 'Release', 'LLC_3kW_F280049C.hex'), 'DSP_HEX', 'utf8');
+
+  assert.equal(isTiCcsProjectDir(ccsProjDir), true);
+  assert.equal(isTiCcsProjectDir(ccsWorkspaceDir), false);
+
+  writeSyncConfig(dataA, {
+    enabled: true,
+    repoUrl: bareDir,
+    branch: 'main',
+    authMode: 'ssh',
+    workspaceBackup: {
+      enabled: true,
+      localRoot: '~/TeamProjects',
+      matchMode: 'all-projects',
+      ignoreBuildDirs: ['Debug', 'Release'],
+    },
+    mappings: [],
+  });
+
+  const discovered = discoverWorkspaceBackupRules({
+    workspaceBackup: {
+      enabled: true,
+      localRoot: '~/TeamProjects',
+      matchMode: 'all-projects',
+      ignoreBuildDirs: ['Debug', 'Release'],
+    },
+    homeDir: homeA,
+    hostName: 'WIN-DSP01.local',
+  });
+  assert.equal(discovered.length, 1);
+  assert.equal(discovered[0].isCcsProject, true);
+  assert.equal(
+    discovered[0].repoSubdir,
+    'zhuangfushuai/WIN-DSP01/CCS_OBC_Workspace/LLC_3kW_F280049C'
+  );
+
+  // Sync from empty bare remote -> initializes main branch & backs up complete CCS project without Debug/Release/.metadata
+  const syncA = await syncRepositoryOnce({
+    dataDir: dataA,
+    homeDir: homeA,
+    hostName: 'WIN-DSP01.local',
+  });
+  assert.equal(syncA.ok, true);
+  // Local Debug/ & Release/ build outputs stay untouched for active CCS JTAG debugging!
+  assert.equal(existsSync(join(ccsProjDir, 'Debug', 'LLC_3kW_F280049C.out')), true);
+  assert.equal(existsSync(join(ccsProjDir, 'Release', 'LLC_3kW_F280049C.hex')), true);
+
+  // Inspect remote tree directly: must contain .ccsproject, .cmd, main.c, targetConfigs, and ZERO Debug/Release/.metadata!
+  const remoteTree = gitExec(bareDir, ['ls-tree', '-r', '--name-only', 'main']);
+  assert.ok(
+    remoteTree.includes('zhuangfushuai/WIN-DSP01/CCS_OBC_Workspace/LLC_3kW_F280049C/.ccsproject')
+  );
+  assert.ok(
+    remoteTree.includes(
+      'zhuangfushuai/WIN-DSP01/CCS_OBC_Workspace/LLC_3kW_F280049C/28004x_generic_flash_lnk.cmd'
+    )
+  );
+  assert.ok(
+    remoteTree.includes('zhuangfushuai/WIN-DSP01/CCS_OBC_Workspace/LLC_3kW_F280049C/main.c')
+  );
+  assert.equal(remoteTree.includes('/Debug/'), false);
+  assert.equal(remoteTree.includes('/Release/'), false);
+  assert.equal(remoteTree.includes('.metadata'), false);
+
+  // Member B with the SAME CCS project name archives independently without overwriting Member A
+  const homeB = join(root, 'home-b');
+  const dataB = join(root, 'data-b');
+  mkdirSync(join(homeB, '.config', 'agy-family'), { recursive: true });
+  writeFileSync(
+    join(homeB, '.config', 'agy-family', 'client.json'),
+    JSON.stringify({ url: 'https://family.example.invalid', memberName: 'teammate-li' }),
+    'utf8'
+  );
+  const ccsProjB = join(homeB, 'TeamProjects', 'LLC_3kW_F280049C');
+  mkdirSync(ccsProjB, { recursive: true });
+  writeFileSync(join(ccsProjB, '.ccsproject'), '<projectOptions/>', 'utf8');
+  writeFileSync(join(ccsProjB, 'main.c'), '// Teammate Li independent version\n', 'utf8');
+  writeSyncConfig(dataB, {
+    enabled: true,
+    repoUrl: bareDir,
+    branch: 'main',
+    authMode: 'ssh',
+    workspaceBackup: { enabled: true, localRoot: '~/TeamProjects' },
+  });
+  const syncB = await syncRepositoryOnce({
+    dataDir: dataB,
+    homeDir: homeB,
+    hostName: 'LAB-PC02',
+  });
+  assert.equal(syncB.ok, true);
+  const treeAfterB = gitExec(bareDir, ['ls-tree', '-r', '--name-only', 'main']);
+  assert.ok(treeAfterB.includes('teammate-li/LAB-PC02/LLC_3kW_F280049C/main.c'));
+  assert.ok(
+    treeAfterB.includes('zhuangfushuai/WIN-DSP01/CCS_OBC_Workspace/LLC_3kW_F280049C/main.c')
+  );
+
+  // Bidirectional restore: clean reinstall for Member A on WIN-DSP01 restores backed-up CCS project into empty ~/TeamProjects
+  const homeARestore = join(root, 'home-a-restore');
+  const dataARestore = join(root, 'data-a-restore');
+  mkdirSync(join(homeARestore, '.config', 'agy-family'), { recursive: true });
+  writeFileSync(
+    join(homeARestore, '.config', 'agy-family', 'client.json'),
+    JSON.stringify({ url: 'https://family.example.invalid', memberName: 'zhuangfushuai' }),
+    'utf8'
+  );
+  writeSyncConfig(dataARestore, {
+    enabled: true,
+    repoUrl: bareDir,
+    branch: 'main',
+    authMode: 'ssh',
+    workspaceBackup: { enabled: true, localRoot: '~/TeamProjects' },
+  });
+  const restoreRes = await syncRepositoryOnce({
+    dataDir: dataARestore,
+    homeDir: homeARestore,
+    hostName: 'WIN-DSP01.local',
+  });
+  assert.equal(restoreRes.ok, true);
+  assert.equal(
+    readFileSync(
+      join(
+        homeARestore,
+        'TeamProjects',
+        'CCS_OBC_Workspace',
+        'LLC_3kW_F280049C',
+        'main.c'
+      ),
+      'utf8'
+    ),
+    'int main(void) { return 0; }\n'
+  );
 });

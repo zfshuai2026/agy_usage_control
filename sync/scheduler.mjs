@@ -135,20 +135,56 @@ export function createGitSyncScheduler({
     const desiredPaths = new Set();
 
     if (cfg.enabled && cfg.repoUrl) {
+      const watchTargets = [];
       for (const rule of cfg.mappings) {
         if (!rule.enabled || rule.mode !== 'bi-directional') continue;
         if (conflictIds.has(rule.id)) continue;
         const abs = expandSyncLocalPath(rule.localPath, homeDir);
-        if (!abs) continue;
+        if (abs) watchTargets.push({ abs, ignoreBuildDirs: [] });
+      }
+      if (cfg.workspaceBackup?.enabled) {
+        const wsAbs = expandSyncLocalPath(cfg.workspaceBackup.localRoot, homeDir);
+        if (wsAbs) {
+          watchTargets.push({
+            abs: wsAbs,
+            ignoreBuildDirs: cfg.workspaceBackup.ignoreBuildDirs || ['Debug', 'Release'],
+          });
+        }
+      }
+      for (const target of watchTargets) {
+        const { abs, ignoreBuildDirs } = target;
         desiredPaths.add(abs);
         if (!activeWatchers.has(abs)) {
           try {
             mkdirSync(abs, { recursive: true });
-            const w = watch(abs, { recursive: process.platform === 'darwin' || process.platform === 'win32' }, (_event, filename) => {
-              const name = String(filename || '');
-              if (name.includes('.git') || name.endsWith('.DS_Store')) return;
-              scheduleDebouncedBiDirSync();
-            });
+            const ignoreLower = new Set(
+              (ignoreBuildDirs || []).map((s) => String(s || '').trim().toLowerCase()).filter(Boolean)
+            );
+            const w = watch(
+              abs,
+              { recursive: process.platform === 'darwin' || process.platform === 'win32' },
+              (_event, filename) => {
+                const rawName = String(filename || '').replace(/\\/g, '/');
+                const segs = rawName.split('/').filter(Boolean);
+                if (
+                  segs.some((seg) => {
+                    const low = seg.toLowerCase();
+                    return (
+                      seg === '.git' ||
+                      seg === '.metadata' ||
+                      seg === 'RemoteSystemsTempFiles' ||
+                      seg === 'node_modules' ||
+                      seg === '.DS_Store' ||
+                      seg === 'Thumbs.db' ||
+                      ignoreLower.has(low)
+                    );
+                  })
+                ) {
+                  return;
+                }
+                scheduleDebouncedBiDirSync();
+              }
+            );
             w.on?.('error', () => {});
             activeWatchers.set(abs, w);
           } catch {

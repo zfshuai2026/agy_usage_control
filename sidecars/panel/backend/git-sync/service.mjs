@@ -200,8 +200,35 @@ export async function executeGitSyncPostAction(data = {}, opts = {}) {
   }
 
   if (action === 'save_config') {
+    const prevCfg = mods.configStore.readSyncConfig(dataDir);
     const rawCfg = data?.config && typeof data.config === 'object' ? data.config : data;
-    const savedCfg = mods.configStore.writeSyncConfig(dataDir, rawCfg);
+    const mergedInput = {
+      ...prevCfg,
+      ...rawCfg,
+      repoUrl:
+        rawCfg?.repoUrl !== undefined
+          ? rawCfg.repoUrl
+          : prevCfg.repoUrl || mods.configStore.DEFAULT_SYNC_REPO_URL,
+      workspaceBackup:
+        rawCfg?.workspaceBackup && typeof rawCfg.workspaceBackup === 'object'
+          ? { ...(prevCfg.workspaceBackup || {}), ...rawCfg.workspaceBackup }
+          : prevCfg.workspaceBackup,
+    };
+    const previewNorm = mods.configStore.normalizeSyncConfig(mergedInput);
+    if (previewNorm.enabled && previewNorm.workspaceBackup?.enabled) {
+      const absWs = mods.configStore.expandSyncLocalPath(
+        previewNorm.workspaceBackup.localRoot,
+        homeDir
+      );
+      if (!absWs) {
+        return gitSyncJsonResponse(400, {
+          ok: false,
+          error:
+            '请指定具体的本地授权工作子目录（如 ~/TeamProjects 或 D:\\TeamProjects），不能直接指定磁盘根目录或用户主目录',
+        });
+      }
+    }
+    const savedCfg = mods.configStore.writeSyncConfig(dataDir, mergedInput);
     if (typeof data?.token === 'string') {
       const trimmedTok = data.token.trim();
       if (trimmedTok || data?.clearToken === true) {
