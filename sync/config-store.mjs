@@ -98,6 +98,10 @@ export function normalizeSyncRepoUrl(rawUrl) {
   if (/^git@[A-Za-z0-9_.-]+:[A-Za-z0-9_./-]+$/i.test(str)) {
     return str;
   }
+  // Local Windows drive/UNC path or POSIX absolute filesystem path (must precede `new URL()`, which parses `C:\...` as `protocol: "c:"`)
+  if (/^[A-Za-z]:[\\/]/.test(str) || str.startsWith('\\\\') || str.startsWith('/')) {
+    return str;
+  }
   try {
     const parsed = new URL(str);
     if (!['https:', 'http:', 'ssh:', 'file:'].includes(parsed.protocol)) {
@@ -112,7 +116,6 @@ export function normalizeSyncRepoUrl(rawUrl) {
     }
     return parsed.toString();
   } catch {
-    // Local absolute filesystem path for bare repo testing
     if (isAbsolute(str)) {
       return str;
     }

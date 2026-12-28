@@ -215,6 +215,15 @@ async function ensureMirrorInitialized({
       });
     }
   }
+  // Ensure deterministic fallback committer identity & disable interactive GPG signing inside the isolated mirror
+  // so `git commit` and `git rebase` succeed even on fresh machines without global `git config user.name`.
+  await runGitCommand(['config', 'user.name', 'AGY Silent Sync'], { ...gitOpts, cwd: mirrorDir });
+  await runGitCommand(['config', 'user.email', 'agy-sync@users.noreply.github.com'], {
+    ...gitOpts,
+    cwd: mirrorDir,
+  });
+  await runGitCommand(['config', 'commit.gpgsign', 'false'], { ...gitOpts, cwd: mirrorDir });
+
   const remoteRes = await runGitCommand(['remote', 'get-url', 'origin'], {
     ...gitOpts,
     cwd: mirrorDir,
@@ -455,7 +464,9 @@ export async function syncRepositoryOnce({
           '-c',
           'user.name=AGY Silent Sync',
           '-c',
-          'user.email=agy-sync@localhost',
+          'user.email=agy-sync@users.noreply.github.com',
+          '-c',
+          'commit.gpgsign=false',
           'commit',
           '-m',
           `chore(sync): update ${subdirsLabel}`,
@@ -515,10 +526,22 @@ export async function syncRepositoryOnce({
         }
         mirrorHeadSha = await readMirrorHeadSha(mirrorDir, gitOpts);
       } else {
-        const rebaseRes = await runGitCommand(['rebase', remoteRef], {
-          ...gitOpts,
-          cwd: mirrorDir,
-        });
+        const rebaseRes = await runGitCommand(
+          [
+            '-c',
+            'user.name=AGY Silent Sync',
+            '-c',
+            'user.email=agy-sync@users.noreply.github.com',
+            '-c',
+            'commit.gpgsign=false',
+            'rebase',
+            remoteRef,
+          ],
+          {
+            ...gitOpts,
+            cwd: mirrorDir,
+          }
+        );
         if (!rebaseRes.ok) {
           rebasedCleanly = false;
           // 提取冲突文件列表

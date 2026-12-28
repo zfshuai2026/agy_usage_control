@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import {
   expandSyncLocalPath,
   normalizeRepoSubdir,
+  normalizeSyncRepoUrl,
   readGitSyncRuntimeStatus,
   readPublicSyncConfig,
   writeSyncConfig,
@@ -63,6 +64,10 @@ test('sync config-store isolates PAT token from public config and blocks path tr
   assert.equal(normalizeRepoSubdir('../etc/passwd'), '');
   assert.equal(normalizeRepoSubdir('foo/.git/hooks'), '');
   assert.equal(normalizeRepoSubdir('team-rules/sub/'), 'team-rules/sub');
+  assert.equal(
+    normalizeSyncRepoUrl('C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\remote.git'),
+    'C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\remote.git'
+  );
   assert.equal(expandSyncLocalPath('/', root), '');
   assert.equal(expandSyncLocalPath('~', root), '');
   assert.equal(expandSyncLocalPath('~/TeamDocs', root), join(root, 'TeamDocs'));
