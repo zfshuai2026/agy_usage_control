@@ -1,0 +1,17 @@
+{
+  "name": "agy-usage-control",
+  "displayName": "AGY Usage & Team Control",
+  "version": "1.0.0",
+  "description": "Unified Antigravity 2.0 team plugin: live speed, TTFT, 10-channel context & historical usage monitor, shared family/team quota board with anti-tamper audit, and config-driven GitHub silent material sync.",
+  "logo": "assets/logo.svg",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/zhuangfushuai-sudo/agy_usage_control.git"
+  },
+  "homepage": "https://github.com/zhuangfushuai-sudo/agy_usage_control#readme",
+  "suggestedPrompts": [
+    "Open the AGY Usage & Team Control panel",
+    "Show token consumption for the current session",
+    "/family 7d"
+  ]
+}

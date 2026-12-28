@@ -1,0 +1,67 @@
+{
+  "name": "agy-family",
+  "version": "0.7.28",
+  "description": "Unified Antigravity 2.0 Monorepo Plugin (AGY Usage & Team Control): antigravity-usage-monitor + agy-family + config-driven GitHub silent material sync.",
+  "license": "GPL-3.0-or-later AND MIT",
+  "type": "module",
+  "bin": {
+    "agy-family": "packages/cli/bin/agy-family.mjs"
+  },
+  "files": [
+    "packages/core/src/",
+    "packages/cli/bin/",
+    "packages/cli/src/",
+    "packages/server-core/src/",
+    "packages/server-node/src/",
+    "packages/worker/src/",
+    "packages/worker/migrations/",
+    "skills/",
+    "sync/",
+    "examples/compose.families.yml",
+    "examples/.env.example",
+    "wrangler.jsonc",
+    "README.md",
+    "LICENSE",
+    "LICENSE-AGY-FAMILY"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zhuangfushuai-sudo/agy_usage_control.git"
+  },
+  "homepage": "https://github.com/zhuangfushuai-sudo/agy_usage_control#readme",
+  "keywords": [
+    "antigravity",
+    "usage-monitor",
+    "google-one",
+    "family-group",
+    "ai-usage",
+    "quota",
+    "github-sync"
+  ],
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "test:panel": "npm --prefix sidecars/panel test",
+    "check:panel": "node sidecars/panel/scripts/check-backend.mjs && node sidecars/panel/scripts/check-frontend.mjs && node sidecars/panel/scripts/build-bundle.mjs --check",
+    "build:panel": "node sidecars/panel/scripts/build-bundle.mjs",
+    "pack:release": "node sidecars/panel/scripts/pack-release-zip.mjs",
+    "serve": "node packages/server-node/src/server.mjs",
+    "cli": "node packages/cli/bin/agy-family.mjs",
+    "version:bump": "node scripts/bump-version.mjs",
+    "version:check": "node scripts/bump-version.mjs --check",
+    "deploy": "npx wrangler d1 migrations apply DB --remote && npx wrangler deploy",
+    "deploy:cf": "bash scripts/cf-deploy.sh"
+  },
+  "cloudflare": {
+    "bindings": {
+      "AGY_FAMILY_ADMIN_KEY": {
+        "description": "Strong secret password for unlocking the Family Group Manager Console (家庭组管理后台). Generate with `openssl rand -hex 16` or any long random passphrase."
+      },
+      "DB": {
+        "description": "Cloudflare D1 SQLite database storing anonymized hourly usage buckets, fair-use rules, and shared AI Credits snapshots."
+      }
+    }
+  }
+}

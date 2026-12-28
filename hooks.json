@@ -1,0 +1,18 @@
+{
+  "agy-usage-control-family": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "node ./scripts/plugin-hook.mjs pre-invocation",
+        "timeout": 15
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "node ./scripts/plugin-hook.mjs stop",
+        "timeout": 5
+      }
+    ]
+  }
+}

@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "enabled": false,
+  "repoUrl": "",
+  "branch": "main",
+  "authMode": "token",
+  "proxyMode": "follow_plugin",
+  "pollIntervalSec": 300,
+  "debounceSec": 10,
+  "gitTimeoutMs": 15000,
+  "mappings": [
+    {
+      "id": "rule-team-standards",
+      "enabled": false,
+      "mode": "pull-only",
+      "repoSubdir": "team-standards",
+      "localPath": "~/TeamMaterials/standards"
+    },
+    {
+      "id": "rule-shared-notes",
+      "enabled": false,
+      "mode": "bi-directional",
+      "repoSubdir": "shared-notes",
+      "localPath": "~/TeamMaterials/shared-notes"
+    }
+  ]
+}

@@ -1,0 +1,19 @@
+# Changelog
+
+## v1.0.0 (`agy-family` protocol `v0.7.28`)
+
+### Added
+- **Unified Monorepo Architecture (`agy-usage-control`)**: 100% lossless integration of `antigravity-usage-monitor` (`v1.6.6`) and `agy-family` (`v0.7.28`, including `packages/core`, `packages/cli`, `packages/server-core`, `packages/server-node` Docker + SQLite, and `packages/worker` Cloudflare Workers + D1 migrations `0001..0025`) with zero third-party npm dependencies.
+- **Native Plugin Hook & Unified `statusLine` Bridge**:
+  - Root `hooks.json` and `scripts/plugin-hook.mjs` mounting `PreInvocation` (`/family` 0-token slash commands and dual-pool `auto-lock` enforcement) and `Stop` (delta usage bucket sync) with automatic deduplication against standalone `~/.gemini/config/hooks.json` entries.
+  - Unified `statusLine` dispatcher feeding official CLI stdin payloads to `packages/cli/src/statusline-tap-bridge.mjs` before rendering the terminal ANSI status bar.
+- **Team Shared Board Tab & `team_quota` Capsule Slot**:
+  - Added 5th panel tab **「团队看板 (Team)」** (`FamilyView.js` + `/api/family`) displaying dual-pool Gemini/Claude shared subscription remaining quotas, personal quota progress, member leaderboard, invite join flow, and 60s one-time passwordless web login (`agt_...`).
+  - Added optional `team_quota` metric slot for both topbar/composer floating capsules and CLI `statusLine`.
+- **Config-Driven GitHub Silent Material Sync (`sync/`)**:
+  - Added `pull-only` (`git ls-remote` lightweight polling) and `bi-directional` (debounced file watch `pull --rebase` -> `commit` -> `push`) directory sync running asynchronously in the background daemon with 0 token cost.
+  - Enforced 15s subprocess timeouts, silent offline/proxy exponential backoff, automatic inheritance of the plugin's Network Proxy (`127.0.0.1:10808`), isolated `0600` PAT storage, and zero-data-loss conflict backup branches (`conflict-backup/<host>-<timestamp>`) with panel & capsule conflict indicators.
+
+### Security & Engineering Safeguards
+- **Updater Self-Overwrite Protection**: Replaced upstream fallback repository URLs with configurable `pluginUpdateRepo` (default `zhuangfushuai-sudo/agy_usage_control`; clearing disables overwrite updates).
+- **Physically Independent Dual Scanners**: Preserved separate `READONLY` SQLite/Protobuf conversation scanners for local telemetry and `agy-family` tamper-evident odometer/watermark accounting.

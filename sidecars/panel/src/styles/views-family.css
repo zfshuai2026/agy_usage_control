@@ -1,0 +1,334 @@
+/*
+ * Team / Family Board View & Unified Control Styles (views-family.css).
+ * Uses strictly semantic tokens from tokens.css (zero raw colors or fixed font sizes).
+ */
+
+.family-view-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+  padding-bottom: 4px;
+}
+
+.family-toolbar-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.family-group-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.family-group-row[hidden],
+.family-alert-banner[hidden],
+.family-join-panel-wrap[hidden],
+.family-empty-hint[hidden] {
+  display: none !important;
+}
+
+.family-origin-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-muted-fill);
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: var(--fs-2xs);
+  max-width: 240px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.family-actions-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.family-alert-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--radius-xs);
+  background: var(--metric-warn-soft);
+  color: var(--text-primary);
+  font-size: var(--fs-sm);
+  line-height: 1.45;
+}
+
+.family-alert-banner.is-danger {
+  background: var(--metric-danger-soft);
+}
+
+.family-alert-banner.is-ok {
+  background: var(--metric-ok-soft);
+}
+
+.family-pools-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+@media (max-width: 420px) {
+  .family-pools-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.family-pool-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 10px;
+  border-radius: var(--radius-xs);
+  background: var(--surface-subtle);
+  min-width: 0;
+}
+
+.family-pool-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.family-pool-win-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.family-pool-win-meta {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: var(--fs-xs);
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.family-bar-track {
+  position: relative;
+  width: 100%;
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-track);
+  overflow: hidden;
+}
+
+.family-bar-fill {
+  height: 100%;
+  width: var(--fam-bar-pct, 0%);
+  border-radius: var(--radius-pill);
+  background: var(--accent-primary);
+  transition: width 180ms ease;
+}
+
+.family-bar-fill.is-ok {
+  background: var(--metric-ok);
+}
+
+.family-bar-fill.is-warn {
+  background: var(--metric-warn);
+}
+
+.family-bar-fill.is-danger {
+  background: var(--metric-danger);
+}
+
+.family-me-progress-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 6px;
+}
+
+.family-me-progress-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: var(--fs-xs);
+  color: var(--text-secondary);
+}
+
+.family-members-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+}
+
+.family-member-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: var(--radius-xs);
+  background: var(--surface-subtle);
+  min-width: 0;
+}
+
+.family-member-row.is-me {
+  background: var(--accent-primary-soft);
+  box-shadow: inset 0 0 0 1px var(--accent-primary-border);
+}
+
+.family-member-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.family-member-ident {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  min-width: 0;
+}
+
+.family-status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: var(--radius-pill);
+  background: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.family-status-dot.is-online {
+  background: var(--metric-ok);
+}
+
+.family-status-dot.is-warn {
+  background: var(--metric-warn);
+}
+
+.family-status-dot.is-over {
+  background: var(--metric-danger);
+}
+
+.family-member-name {
+  font-size: var(--fs-base-sm);
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 150px;
+}
+
+.family-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-secondary-fill);
+  color: var(--text-secondary);
+  font-size: var(--fs-2xs);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.family-badge.is-accent {
+  background: var(--accent-primary-soft);
+  color: var(--accent-primary);
+}
+
+.family-badge.is-ok {
+  background: var(--metric-ok-soft);
+  color: var(--metric-ok);
+}
+
+.family-badge.is-warn {
+  background: var(--metric-warn-soft);
+  color: var(--metric-warn);
+}
+
+.family-badge.is-danger {
+  background: var(--metric-danger-soft);
+  color: var(--metric-danger);
+}
+
+.family-member-stats {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.family-join-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.family-input-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.family-text-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 5px 9px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border-hairline);
+  background: var(--surface-panel);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: var(--fs-sm);
+  outline: none;
+}
+
+.family-text-input:focus {
+  border-color: var(--accent-primary);
+}
+
+.family-summary-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+  padding-top: 2px;
+}
+
+/* Editable Plugin Update Repo Row in SettingsGeneralTab */
+.update-repo-control {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  max-width: 280px;
+  min-width: 0;
+}

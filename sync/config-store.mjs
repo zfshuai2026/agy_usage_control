@@ -1,0 +1,332 @@
+/**
+ * @fileoverview 配置文件驱动的 GitHub 静默资料同步配置与本机 0600 凭证存储 (`sync/config-store.mjs`)。
+ *
+ * 安全红线：
+ * - PAT / Token 独立存储于 `<dataDir>/sync-credentials.json` (`0o600`)，绝不写入 `sync-config.json` 或 `.git/config`；
+ * - 面向前端 API 输出时仅返回 `hasToken: boolean` 与脱敏掩码 `tokenHint`，永不回传明文密钥；
+ * - 严格校验 `repoSubdir`（拒绝 `..` 与 `.git` 穿越）与 `localPath`（拒绝根目录 `/` 或磁盘根路径）。
+ */
+
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, isAbsolute, join, posix, resolve } from 'node:path';
+
+export const SYNC_AUTH_MODES = Object.freeze(['token', 'gh', 'ssh']);
+export const SYNC_PROXY_MODES = Object.freeze(['follow_plugin', 'direct']);
+export const SYNC_MAPPING_MODES = Object.freeze(['pull-only', 'bi-directional']);
+
+export const DEFAULT_SYNC_POLL_INTERVAL_SEC = 300;
+export const DEFAULT_SYNC_DEBOUNCE_SEC = 10;
+export const DEFAULT_SYNC_GIT_TIMEOUT_MS = 15000;
+
+export function createDefaultSyncConfig() {
+  return {
+    version: 1,
+    enabled: false,
+    repoUrl: '',
+    branch: 'main',
+    authMode: 'token',
+    proxyMode: 'follow_plugin',
+    pollIntervalSec: DEFAULT_SYNC_POLL_INTERVAL_SEC,
+    debounceSec: DEFAULT_SYNC_DEBOUNCE_SEC,
+    gitTimeoutMs: DEFAULT_SYNC_GIT_TIMEOUT_MS,
+    mappings: [
+      {
+        id: 'rule-team-standards',
+        enabled: false,
+        mode: 'pull-only',
+        repoSubdir: 'team-standards',
+        localPath: '~/TeamMaterials/standards',
+      },
+      {
+        id: 'rule-shared-notes',
+        enabled: false,
+        mode: 'bi-directional',
+        repoSubdir: 'shared-notes',
+        localPath: '~/TeamMaterials/shared-notes',
+      },
+    ],
+  };
+}
+
+function writeJsonAtomicPrivate(filePath, data) {
+  const dir = dirname(filePath);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const tmpPath = `${filePath}.tmp-${process.pid}-${Date.now()}`;
+  const content = `${JSON.stringify(data, null, 2)}\n`;
+  writeFileSync(tmpPath, content, { encoding: 'utf8', mode: 0o600 });
+  try {
+    chmodSync(tmpPath, 0o600);
+  } catch {}
+  try {
+    renameSync(tmpPath, filePath);
+  } catch (err) {
+    rmSync(tmpPath, { force: true });
+    throw err;
+  }
+}
+
+function readJsonFileSafe(filePath) {
+  if (!filePath || !existsSync(filePath)) return null;
+  try {
+    const raw = readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '');
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function clampInt(raw, min, max, fallback) {
+  const num = Number(raw);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.max(min, Math.min(max, Math.round(num)));
+}
+
+export function normalizeSyncRepoUrl(rawUrl) {
+  const str = String(rawUrl ?? '').trim();
+  if (!str) return '';
+  if (/[\x00-\x1f\x7f\s]/.test(str)) return '';
+  // Allow owner/repo shorthand -> https://github.com/owner/repo.git
+  if (/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(str)) {
+    const clean = str.replace(/\.git$/i, '');
+    return `https://github.com/${clean}.git`;
+  }
+  // Allow git@host:owner/repo(.git), ssh://..., https://..., http://..., file://... (for local bare repo tests)
+  if (/^git@[A-Za-z0-9_.-]+:[A-Za-z0-9_./-]+$/i.test(str)) {
+    return str;
+  }
+  try {
+    const parsed = new URL(str);
+    if (!['https:', 'http:', 'ssh:', 'file:'].includes(parsed.protocol)) {
+      return '';
+    }
+    // Strip any accidental user:token@ embedded credentials from stored URL
+    if (parsed.username || parsed.password) {
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+        parsed.username = '';
+        parsed.password = '';
+      }
+    }
+    return parsed.toString();
+  } catch {
+    // Local absolute filesystem path for bare repo testing
+    if (isAbsolute(str)) {
+      return str;
+    }
+    return '';
+  }
+}
+
+export function normalizeSyncBranch(rawBranch) {
+  const clean = String(rawBranch ?? '')
+    .trim()
+    .replace(/^refs\/heads\//, '');
+  if (!clean) return 'main';
+  if (
+    /[\x00-\x1f\x7f\s~^:?*\[\\]/.test(clean) ||
+    clean.includes('..') ||
+    clean.startsWith('-') ||
+    clean.startsWith('/') ||
+    clean.endsWith('/') ||
+    clean.endsWith('.lock')
+  ) {
+    return 'main';
+  }
+  return clean.slice(0, 120);
+}
+
+export function normalizeRepoSubdir(rawSubdir) {
+  const raw = String(rawSubdir ?? '')
+    .trim()
+    .replace(/\\/g, '/')
+    .replace(/^\/+|\/+$/g, '');
+  if (!raw || raw === '.') return '';
+  const norm = posix.normalize(raw).replace(/^\/+|\/+$/g, '');
+  if (!norm || norm === '.' || norm === '..' || norm.startsWith('../')) {
+    return '';
+  }
+  const parts = norm.split('/');
+  if (parts.some((seg) => !seg || seg === '.' || seg === '..' || seg.toLowerCase() === '.git')) {
+    return '';
+  }
+  return norm.slice(0, 240);
+}
+
+export function expandSyncLocalPath(rawLocalPath, home = homedir()) {
+  const str = String(rawLocalPath ?? '').trim();
+  if (!str) return '';
+  let expanded = str;
+  if (str === '~') {
+    return '';
+  }
+  if (str.startsWith('~/') || str.startsWith('~\\')) {
+    expanded = join(home, str.slice(2));
+  }
+  if (!isAbsolute(expanded)) {
+    return '';
+  }
+  const resolved = resolve(expanded);
+  // Refuse root directory or home directory root itself to prevent accidental broad overwrites
+  if (resolved === '/' || /^[A-Za-z]:[\\/]?$/.test(resolved) || resolved === resolve(home)) {
+    return '';
+  }
+  return resolved;
+}
+
+export function normalizeSyncMappingRule(raw, idx = 0) {
+  if (!raw || typeof raw !== 'object') return null;
+  const rawId = String(raw.id || `rule-${idx + 1}`)
+    .trim()
+    .replace(/[^A-Za-z0-9_.-]/g, '-')
+    .slice(0, 48);
+  const id = rawId || `rule-${idx + 1}`;
+  const mode = SYNC_MAPPING_MODES.includes(raw.mode) ? raw.mode : 'pull-only';
+  const repoSubdir = normalizeRepoSubdir(raw.repoSubdir);
+  const localPath = String(raw.localPath ?? '').trim().slice(0, 420);
+  if (!repoSubdir && !localPath) return null;
+  return {
+    id,
+    enabled: Boolean(raw.enabled),
+    mode,
+    repoSubdir,
+    localPath,
+  };
+}
+
+export function normalizeSyncConfig(raw) {
+  const def = createDefaultSyncConfig();
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return def;
+  }
+  const rawMappings = Array.isArray(raw.mappings) ? raw.mappings : def.mappings;
+  const seenIds = new Set();
+  const mappings = [];
+  for (let i = 0; i < rawMappings.length && mappings.length < 24; i += 1) {
+    const norm = normalizeSyncMappingRule(rawMappings[i], i);
+    if (!norm) continue;
+    let uniqueId = norm.id;
+    let salt = 2;
+    while (seenIds.has(uniqueId)) {
+      uniqueId = `${norm.id}-${salt}`;
+      salt += 1;
+    }
+    seenIds.add(uniqueId);
+    mappings.push({ ...norm, id: uniqueId });
+  }
+  return {
+    version: 1,
+    enabled: Boolean(raw.enabled),
+    repoUrl: normalizeSyncRepoUrl(raw.repoUrl),
+    branch: normalizeSyncBranch(raw.branch),
+    authMode: SYNC_AUTH_MODES.includes(raw.authMode) ? raw.authMode : 'token',
+    proxyMode: SYNC_PROXY_MODES.includes(raw.proxyMode) ? raw.proxyMode : 'follow_plugin',
+    pollIntervalSec: clampInt(raw.pollIntervalSec, 30, 86400, DEFAULT_SYNC_POLL_INTERVAL_SEC),
+    debounceSec: clampInt(raw.debounceSec, 2, 600, DEFAULT_SYNC_DEBOUNCE_SEC),
+    gitTimeoutMs: clampInt(raw.gitTimeoutMs, 3000, 60000, DEFAULT_SYNC_GIT_TIMEOUT_MS),
+    mappings,
+  };
+}
+
+export function syncConfigFilePath(dataDir) {
+  return join(dataDir, 'sync-config.json');
+}
+
+export function syncCredentialsFilePath(dataDir) {
+  return join(dataDir, 'sync-credentials.json');
+}
+
+export function syncRuntimeStatusFilePath(dataDir) {
+  return join(dataDir, 'git-sync-status.json');
+}
+
+export function readSyncConfig(dataDir) {
+  const raw = readJsonFileSafe(syncConfigFilePath(dataDir));
+  return normalizeSyncConfig(raw);
+}
+
+export function writeSyncConfig(dataDir, rawConfig) {
+  const normalized = normalizeSyncConfig(rawConfig);
+  writeJsonAtomicPrivate(syncConfigFilePath(dataDir), normalized);
+  return normalized;
+}
+
+export function readSyncSecretToken(dataDir) {
+  const raw = readJsonFileSafe(syncCredentialsFilePath(dataDir));
+  const tok = typeof raw?.token === 'string' ? raw.token.trim() : '';
+  return tok;
+}
+
+export function writeSyncSecretToken(dataDir, rawToken) {
+  const clean = String(rawToken ?? '').trim();
+  const credPath = syncCredentialsFilePath(dataDir);
+  if (!clean) {
+    rmSync(credPath, { force: true });
+    return '';
+  }
+  writeJsonAtomicPrivate(credPath, { version: 1, token: clean, updatedAtMs: Date.now() });
+  return clean;
+}
+
+export function maskSecretTokenHint(token) {
+  const clean = String(token || '').trim();
+  if (!clean) return '';
+  if (clean.length <= 8) return '••••••••';
+  return `${clean.slice(0, 4)}••••${clean.slice(-3)}`;
+}
+
+export function readPublicSyncConfig(dataDir) {
+  const config = readSyncConfig(dataDir);
+  const token = readSyncSecretToken(dataDir);
+  return {
+    ...config,
+    hasToken: Boolean(token),
+    tokenHint: maskSecretTokenHint(token),
+  };
+}
+
+export function readGitSyncRuntimeStatus(dataDir) {
+  const raw = readJsonFileSafe(syncRuntimeStatusFilePath(dataDir));
+  if (!raw || typeof raw !== 'object') {
+    return {
+      enabled: false,
+      state: 'disabled',
+      conflictCount: 0,
+      conflicts: [],
+      lastPollAtMs: 0,
+      lastSyncAtMs: 0,
+      lastRemoteSha: '',
+      backoffUntilMs: 0,
+      lastError: '',
+      updatedAtMs: 0,
+      rules: {},
+    };
+  }
+  const conflicts = Array.isArray(raw.conflicts) ? raw.conflicts : [];
+  return {
+    enabled: Boolean(raw.enabled),
+    state: String(raw.state || 'idle'),
+    conflictCount: Math.max(0, Number(raw.conflictCount ?? conflicts.length) || 0),
+    conflicts,
+    lastPollAtMs: Number(raw.lastPollAtMs || 0),
+    lastSyncAtMs: Number(raw.lastSyncAtMs || 0),
+    lastRemoteSha: String(raw.lastRemoteSha || ''),
+    backoffUntilMs: Number(raw.backoffUntilMs || 0),
+    lastError: String(raw.lastError || ''),
+    updatedAtMs: Number(raw.updatedAtMs || 0),
+    rules: raw.rules && typeof raw.rules === 'object' ? raw.rules : {},
+  };
+}
+
+export function writeGitSyncRuntimeStatus(dataDir, statusPatch) {
+  const prev = readGitSyncRuntimeStatus(dataDir);
+  const next = {
+    ...prev,
+    ...(statusPatch && typeof statusPatch === 'object' ? statusPatch : {}),
+    updatedAtMs: Date.now(),
+  };
+  next.conflicts = Array.isArray(next.conflicts) ? next.conflicts : [];
+  next.conflictCount = next.conflicts.length;
+  writeJsonAtomicPrivate(syncRuntimeStatusFilePath(dataDir), next);
+  return next;
+}
